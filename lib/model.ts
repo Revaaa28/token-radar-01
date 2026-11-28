@@ -1,8 +1,11 @@
-// LaunchScope's model, third generation: a launch radar whose every number is fitted on the
+// LaunchScope's model, fourth generation: a launch radar whose every number is fitted on the
 // sealed snapshot and tested held-out before it is used. No protocol is named in this code and
 // no pricing constant is set by hand. The terms below are candidates; each is kept only when
 // two blind tests — leave-one-out and walk-forward — together improve by at least 1% with it
 // added, and the table of trials, kept and dropped alike, is printed on the dashboard.
+// The fourth generation widens the shrinkage grid the category offsets choose from, puts the
+// name family's size and its priced-kin record on trial for the odds, and derives a
+// next-twelve-months hazard from the fitted odds curve — printed, never priced with.
 //
 //   impliedValue(p) = launchValue(p) x launchOdds(p)
 //   launchValue: a log-log curve ln(cap) = a + b ln(TVL) fitted on the snapshot's own priced
@@ -37,7 +40,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launchfit-1';
+export const MODEL_VERSION = 'launchfit-2';
 
 /** The keep rule, stated once and applied to every candidate term of both models. */
 export const KEEP_RULE = 0.01;
@@ -178,6 +181,10 @@ export interface ProtocolFacts {
   recordsToken: boolean;
   /** True when another protocol of the same name family records a token. */
   kin: boolean;
+  /** How many protocols share this one's name family, itself included. */
+  stemCount: number;
+  /** True when another protocol of the same name family carries a priced token. */
+  kinPriced: boolean;
   /** The set-aside group the house's rules leave it in, or null when it is ranked. */
   aside: string | null;
   watchlist: boolean;
@@ -218,8 +225,12 @@ export function buildFacts(snapshot: Snapshot): ProtocolFacts[] {
   const watch = new Set(snapshot.watchlist);
   const stems = snapshot.protocols.map((p) => nameStem(p.name));
   const stemRecords = new Map<string, number>();
+  const stemCounts = new Map<string, number>();
+  const stemPriced = new Map<string, number>();
   snapshot.protocols.forEach((p, i) => {
+    stemCounts.set(stems[i]!, (stemCounts.get(stems[i]!) ?? 0) + 1);
     if (p.gecko_id !== null || p.symbol !== null) stemRecords.set(stems[i]!, (stemRecords.get(stems[i]!) ?? 0) + 1);
+    if ((p.mcap_usd ?? 0) > 0) stemPriced.set(stems[i]!, (stemPriced.get(stems[i]!) ?? 0) + 1);
   });
   return snapshot.protocols.map((p, i) => {
     const ageDays = p.listed_at === null ? null : Math.round((asOf - new Date(`${p.listed_at}T00:00:00Z`).getTime()) / DAY_MS);
@@ -230,6 +241,8 @@ export function buildFacts(snapshot: Snapshot): ProtocolFacts[] {
       ageYears: ageDays === null ? null : ageDays / 365.25,
       recordsToken: selfRecords,
       kin: (stemRecords.get(stems[i]!) ?? 0) > (selfRecords ? 1 : 0),
+      stemCount: stemCounts.get(stems[i]!) ?? 1,
+      kinPriced: (stemPriced.get(stems[i]!) ?? 0) > ((p.mcap_usd ?? 0) > 0 ? 1 : 0),
       aside: asideReason(p),
       watchlist: watch.has(p.slug),
     };
@@ -285,7 +298,7 @@ export interface ValueModel {
 }
 
 const VALUE_TERM_ORDER = ['size', 'family', 'category', 'growth', 'age', 'chains', 'relmom', 'placebo'];
-const CATEGORY_K_GRID = [8, 64, 256];
+const CATEGORY_K_GRID = [4, 8, 10, 12, 16, 24, 32, 64, 128, 256];
 const VALUE_TERM_DETAIL: Record<string, string> = {
   size: 'ln TVL size curve',
   family: 'name family already records a token',
@@ -525,7 +538,7 @@ export interface OddsModel {
   cohorts: { band: string; n: number; share: number }[];
 }
 
-const ODDS_TERM_ORDER = ['age', 'family', 'size', 'growth', 'chains', 'catrate'];
+const ODDS_TERM_ORDER = ['age', 'family', 'size', 'growth', 'chains', 'catrate', 'stemcount', 'kinpriced'];
 const ODDS_TERM_DETAIL: Record<string, string> = {
   age: 'years listed',
   family: 'name family already records a token',
@@ -533,6 +546,8 @@ const ODDS_TERM_DETAIL: Record<string, string> = {
   growth: 'seven-day TVL growth, winsorised',
   chains: 'ln chain count',
   catrate: 'its category’s token record, shrunk',
+  stemcount: 'protocols sharing its name family, ln count',
+  kinpriced: 'a priced token in its name family',
 };
 
 function shrunkCategoryRates(rows: ProtocolFacts[]): Map<string, number> {
@@ -564,6 +579,8 @@ export function fitOddsModel(facts: ProtocolFacts[], growth: GrowthScale): OddsM
       case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
       case 'chains': return Math.log(f.protocol.chains.length);
       case 'catrate': return rates.get(f.protocol.category ?? '') ?? baseRate;
+      case 'stemcount': return Math.log(f.stemCount);
+      case 'kinpriced': return f.kinPriced ? 1 : 0;
       default: return 0;
     }
   };
@@ -648,8 +665,8 @@ function wfBaseRate(byDate: ProtocolFacts[], half: number): number {
   return byDate.slice(0, half).reduce((s, f) => s + (f.recordsToken ? 1 : 0), 0) / half;
 }
 
-/** The peers' record, read for one protocol: the odds it records a token in its turn. */
-export function launchOdds(model: OddsModel, growth: GrowthScale, f: ProtocolFacts): number {
+/** The fitted curve's raw read, before the board's display clamp is applied. */
+function launchOddsRaw(model: OddsModel, growth: GrowthScale, f: ProtocolFacts): number {
   const age = f.ageYears ?? model.medianAgeYears;
   const value = (term: string): number => {
     switch (term) {
@@ -659,11 +676,33 @@ export function launchOdds(model: OddsModel, growth: GrowthScale, f: ProtocolFac
       case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
       case 'chains': return Math.log(f.protocol.chains.length);
       case 'catrate': return model.categoryRates[f.protocol.category ?? ''] ?? model.baseRate;
+      case 'stemcount': return Math.log(f.stemCount);
+      case 'kinpriced': return f.kinPriced ? 1 : 0;
       default: return 0;
     }
   };
   const x = [1, ...model.terms.map((t) => value(t))];
-  return clamp(sigmoid(model.beta, x), 0.02, 0.97);
+  return sigmoid(model.beta, x);
+}
+
+/** The peers' record, read for one protocol: the odds it records a token in its turn. */
+export function launchOdds(model: OddsModel, growth: GrowthScale, f: ProtocolFacts): number {
+  return clamp(launchOddsRaw(model, growth, f), 0.02, 0.97);
+}
+
+/**
+ * The next-twelve-months hazard, derived from the fitted odds curve at this protocol's own
+ * record: of the peers still tokenless at its age, the share the curve says record a token
+ * within a year — (F(age + 1) − F(age)) / (1 − F(age)). The snapshot carries no token birth
+ * dates, so this derived read cannot be held-out tested on its own; it is printed as a
+ * derivation from the tested curve, and it never prices a row.
+ */
+export function launchHazard12m(model: OddsModel, growth: GrowthScale, f: ProtocolFacts): number {
+  const age = f.ageYears ?? model.medianAgeYears;
+  const at = (a: number): number => launchOddsRaw(model, growth, { ...f, ageYears: a });
+  const now = at(age);
+  const later = at(age + 1);
+  return clamp((later - now) / Math.max(1 - now, 1e-6), 0, 0.999);
 }
 
 /** impliedValue(): the board's number — launch value read through the peers' odds. */
@@ -1072,6 +1111,10 @@ export interface BoardRow {
   age_days: number | null;
   launch_value_usd: number;
   odds: number;
+  /** The derived next-twelve-months launch hazard at the row's own record (launchHazard12m). */
+  hazard_12m: number;
+  /** The drop the plan would model if the token launches: slice before the odds are applied. */
+  drop_if_launches_usd: number;
   range_2575: [number, number];
   range_1090: [number, number];
   rank_range: [number, number];
@@ -1135,6 +1178,10 @@ export function buildBoard(
       age_days: r.f.ageDays,
       launch_value_usd: Math.round(r.launch),
       odds: Math.round(r.odds * 1000) / 1000,
+      hazard_12m: Math.round(launchHazard12m(odds, growth, r.f) * 1000) / 1000,
+      drop_if_launches_usd: Math.round(
+        r.launch * scenario.drop_share * (plan.verdict.deposit_usd / (r.f.protocol.tvl_usd + plan.verdict.deposit_usd)),
+      ),
       range_2575: [
         Math.max(1, Math.round(r.launch * Math.exp(value.bandQuantiles.p25) * r.odds)),
         Math.max(1, Math.round(r.launch * Math.exp(value.bandQuantiles.p75) * r.odds)),
@@ -1185,7 +1232,7 @@ export interface RadarPayload {
       terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number }[];
     };
     odds: {
-      intercept: number; age: number; family: number; catrate: number; pool: number; base_rate: number;
+      intercept: number; age: number; family: number; catrate: number; stemcount: number; pool: number; base_rate: number;
       brier: { a: number; b: number }; base_brier: { a: number; b: number };
       cohorts: { label: string; n: number; rate: number }[];
       median_age_years: number;
@@ -1271,7 +1318,7 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
       },
       odds: {
         intercept: odds.beta[0]!, age: colAt(odds, 'age').coef, family: colAt(odds, 'family').coef,
-        catrate: colAt(odds, 'catrate').coef,
+        catrate: colAt(odds, 'catrate').coef, stemcount: colAt(odds, 'stemcount').coef,
         pool: odds.poolSize, base_rate: odds.baseRate,
         brier: { a: odds.brier.testA, b: odds.brier.testB }, base_brier: { a: odds.baseline.testA, b: odds.baseline.testB },
         cohorts: odds.cohorts.map((c) => ({ label: c.band, n: c.n, rate: c.share })),

@@ -1,8 +1,7 @@
 'use strict';
 /*
- * LaunchScope's dashboard. On load it refits the published model from the snapshot
- * extract in data.js using model.js and checks the refit against the shipped board.
- * Term-test evidence is the build's, printed from data.js. No network.
+ * LaunchScope's dashboard. On load it refits the published model from data.js using
+ * model.js and checks the refit against the shipped board. No network.
  */
 const M = window.LS_MODEL;
 const data = window.LS_DATA;
@@ -51,11 +50,11 @@ function header(active) {
   const tabs = [['board', 'Launch board'], ['trading', 'Already trading']]
     .map(([v, l]) => `<button data-nav="${v}" class="${active === v ? 'on' : ''}">${l}</button>`).join('');
   return `<div class="topbar"><div><div class="wordmark">LAUNCH<b>SCOPE</b></div>
-    <div class="tagline">Token launch radar — pre-token protocols priced by a model fitted on the ones that already launched.</div></div>
+    <div class="tagline">Token launch radar — pre-token protocols priced by a model fitted on the ones that launched.</div></div>
     <div class="stamp">snapshot ${esc(data.meta.as_of)} · ${esc(data.meta.source)}<br>model ${esc(data.meta.model_version)} · checksum ${esc(data.meta.checksum)}</div></div>
   <div class="tabs">${tabs}</div>`;
 }
-const footer = () => `<div class="foot">LaunchScope fits its model in this page from a sealed snapshot. “Records no token” describes the snapshot, not a promise; the odds are the peers’ record, not a forecast; not financial advice.</div>`;
+const footer = () => `<div class="foot">Fitted in this page from a sealed snapshot. “Records no token” describes the snapshot, not a promise; the odds are the peers’ record, not a forecast; not financial advice.</div>`;
 
 function kpiHtml(live) {
   const c = { FARM: 0, MARGINAL: 0, SKIP: 0 };
@@ -63,9 +62,9 @@ function kpiHtml(live) {
   const best = live.filter((x) => x.plan.verdict.verdict === 'FARM').sort((a, b) => b.plan.verdict.net_per_hour - a.plan.verdict.net_per_hour)[0];
   const total = baseBoard.rows.reduce((s, r) => s + r.implied_value_usd, 0);
   const tile = (lab, val, sub) => `<div class="kpi"><div class="lab">${lab}</div><div class="val">${val}</div><div class="sub">${sub}</div></div>`;
-  return `<div class="kpis">${tile('Protocols scanned', data.meta.protocol_count, 'all accounted for below')}
+  return `<div class="kpis">${tile('Protocols scanned', data.meta.protocol_count, 'all accounted for')}
     ${tile('Pre-token &amp; ranked', baseBoard.rows.length, `watchlist ${integrity.watch} of ${watchTotal} on the board`)}
-    ${tile('Implied value on board', fmt$(total), 'launch value × odds, summed')}
+    ${tile('Implied value on board', fmt$(total), 'launch value × odds')}
     ${tile('Worth farming', `<em>${c.FARM}</em> of ${baseBoard.rows.length}`, best ? `best ${esc(best.row.name)} +${money2(best.plan.verdict.net_per_hour)}/h` : 'none clears the wage bar')}
   </div>`;
 }
@@ -78,7 +77,7 @@ function workedExampleHtml() {
   const odds = M.launchOdds(oddsModel, growth, f);
   return `<div class="panel"><h2>How a row is priced — <b>impliedValue()</b> = launchValue() × launchOdds()</h2>
     <div class="formula">impliedValue(${esc(top.name)}) = ${running.join(' → ')} → launchValue ${fmt$(top.launch_value_usd)} × launchOdds ${fmtPct(odds, 1)} = <b>${fmt$(top.implied_value_usd)}</b></div>
-    <div class="small mut">Fitted on the ${valueModel.poolSize} priced tokens: ln(cap) = ${valueModel.beta[0].toFixed(3)} + ${valueModel.beta[1].toFixed(3)} ± ${valueModel.betaSe[1].toFixed(3)} · ln(TVL); at $100M of TVL the curve fits ${fmt$(Math.exp(valueModel.beta[0]))} before the category offset. Every other term had to earn its place in two held-out tests — the evidence below shows the failures too. Ranges are the held-out miss at P25–P75 / P10–P90.</div></div>`;
+    <div class="small mut">Fitted on the ${valueModel.poolSize} priced tokens: ln(cap) = ${valueModel.beta[0].toFixed(3)} + ${valueModel.beta[1].toFixed(3)} ± ${valueModel.betaSe[1].toFixed(3)} · ln(TVL); at $100M of TVL the curve fits ${fmt$(Math.exp(valueModel.beta[0]))} before the category offset. Every other term earned its place in two held-out tests — the evidence below shows the failures too.</div></div>`;
 }
 
 const LEDGER_COLORS = { 'ranked-watchlist': '#ffb02e', 'ranked-off-list': '#3ef2b6', 'ranked-early': '#2a9d8f', 'token-priced': '#4c7dd9', 'token-no-cap': '#5b7189', 'out-bridge': '#8a6fd6', 'out-liquid-staking': '#c65d8f', 'out-exchange': '#a35d3f', 'out-wrapped': '#7d8590', 'out-versioned': '#5f6b7a' };
@@ -90,7 +89,7 @@ function ledgerHtml() {
   const bar = ledgerGroups.map((g) => `<i style="background:${LEDGER_COLORS[g.key]};width:${(g.count / total) * 100}%"></i>`).join('');
   const legend = ledgerGroups.map((g) => `<span><i style="background:${LEDGER_COLORS[g.key]}"></i><a href="#/ledger/${g.key}">${esc(g.label)}</a> · <span class="num">${g.count}</span></span>`).join('');
   const ok = (b) => (b ? '' : ' class="bad"');
-  return `<div class="panel"><h2>Every protocol accounted for — <b>ledgerOf()</b> · and this page recomputed the board</h2>
+  return `<div class="panel"><h2>Every protocol accounted for — <b>ledgerOf()</b> · this page recomputed the board</h2>
     <div class="eq">${total} = ${ranked} ranked + ${n('token-priced')} trading (priced) + ${n('token-no-cap')} records a token, no cap + ${out} set aside by the house rules</div>
     <div class="ledgerbar">${bar}</div><div class="legend">${legend}</div>
     <div class="checks" style="margin-top:10px">
@@ -103,7 +102,7 @@ function ledgerHtml() {
       <span${ok(data.meta.names_in_code === 0)}>${data.meta.names_in_code} protocol names in the code (counted at build)</span>
       <span${ok(total === data.meta.protocol_count)}>ledger ${total} of ${data.meta.protocol_count}</span>
     </div>
-    <div class="small mut" style="margin-top:6px">Set-asides follow the house’s rules: bridges, liquid staking, exchanges, wrapped/staked products and versioned names are priced in their groups but never ranked. The fits, board and plans were recomputed in your browser by model.js, the same code the build ran; the names count is the build’s scan of the shipped sources (chain names and four ordinary-English names excluded).</div></div>`;
+    <div class="small mut" style="margin-top:6px">Set-asides follow the house’s rules: bridges, liquid staking, exchanges, wrapped/staked products and versioned names are priced in their groups but never ranked. The fits, board and plans were recomputed in your browser by model.js, the same code the build ran.</div></div>`;
 }
 
 function scatterHtml() {
@@ -130,7 +129,7 @@ function scatterHtml() {
       <path d="${line(Math.exp(valueModel.bandQuantiles.p75))}" stroke="#8ba0b8" stroke-dasharray="3 3" fill="none"/>
       <path d="${line(1)}" stroke="#3ef2b6" fill="none" stroke-width="1.4"/>
       <path d="${line(Math.exp(valueModel.bandQuantiles.p25))}" stroke="#8ba0b8" stroke-dasharray="3 3" fill="none"/>${dotsP}${dotsT}
-      <text x="${PL}" y="${H - 8}" fill="#5b7189" font-size="9">TVL → (log) · blue: priced tokens at actual cap · green: pre-token at implied · dashed: held-out P25–P75 band</text></svg></div>`;
+      <text x="${PL}" y="${H - 8}" fill="#5b7189" font-size="9">TVL → (log) · blue: priced at actual cap · green: pre-token at implied · dashed: P25–P75 band</text></svg></div>`;
 }
 
 function termTable(pub, kind) {
@@ -143,10 +142,10 @@ function termTable(pub, kind) {
 function evidenceHtml() {
   const v = data.model.value, o = data.model.odds;
   return `<div class="panel"><h2>Term evidence — every candidate tested, the failures kept</h2>
-    <h2 style="margin-top:4px">Value terms — median cap miss, lower wins</h2>${termTable(v, 'value')}
-      <p class="small mut">Final: ${esc(valueModel.terms.join(' + '))} · miss ×${v.miss.a.toFixed(2)} / ×${v.miss.b.toFixed(2)} vs flat ×${v.baseline.a.toFixed(2)} / ×${v.baseline.b.toFixed(2)}. Range honesty, measured held-out: P25–P75 holds ${fmtPct(v.coverage.p50, 1)} of actual caps (claims 50%), P10–P90 ${fmtPct(v.coverage.p80, 1)} (claims 80%).</p>
-    <h2 style="margin-top:14px">Odds terms — Brier score, lower wins</h2>${termTable(o, 'odds')}
-      <p class="small mut">Final Brier ${o.brier.a.toFixed(3)} / ${o.brier.b.toFixed(3)} vs base rate ${o.base_brier.a.toFixed(3)} / ${o.base_brier.b.toFixed(3)} on ${o.pool} dated protocols (base rate ${fmtPct(o.base_rate, 1)}). Kept only on a ≥1% combined held-out gain; the placebo control is tested like any other term.</p></div>`;
+    <h2 style="margin-top:4px">Value terms — median cap miss</h2>${termTable(v, 'value')}
+      <p class="small mut">Final: ${esc(valueModel.terms.join(' + '))} · miss ×${v.miss.a.toFixed(2)} / ×${v.miss.b.toFixed(2)} vs flat ×${v.baseline.a.toFixed(2)} / ×${v.baseline.b.toFixed(2)}. Range honesty, measured held-out: P25–P75 holds ${fmtPct(v.coverage.p50, 1)} of actual caps (claims 50%), P10–P90 ${fmtPct(v.coverage.p80, 1)} (claims 80%). The category shrinkage K is itself chosen on the same two tests, from a ten-point grid.</p>
+    <h2 style="margin-top:14px">Odds terms — Brier score</h2>${termTable(o, 'odds')}
+      <p class="small mut">Final Brier ${o.brier.a.toFixed(3)} / ${o.brier.b.toFixed(3)} vs base rate ${o.base_brier.a.toFixed(3)} / ${o.base_brier.b.toFixed(3)} on ${o.pool} dated protocols (base rate ${fmtPct(o.base_rate, 1)}).</p></div>`;
 }
 
 function controlsHtml(categories) {
@@ -157,7 +156,7 @@ function controlsHtml(categories) {
     <div><label>Sort</label><select id="fsort">${[['rank', 'Rank (implied)'], ['nethour', 'Net per hour'], ['odds', 'Launch odds'], ['tvl', 'TVL']].map(([v, l]) => `<option value="${v}" ${state.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div><label>Money view</label><button id="moneyview" type="button">FARM by net/hour</button></div>
     ${[['Ticket $', 's_ticket', s.ticket_usd], ['Drop share %', 's_drop', Math.round(s.drop_share * 10000) / 100], ['Horizon weeks', 's_weeks', s.horizon_weeks], ['T-bill %', 's_tbill', Math.round(s.tbill_rate * 10000) / 100], ['Your time $/h', 's_time', s.time_value_usd]].map(([l, id, val]) => `<div><label>${l}</label><input id="${id}" type="number" value="${val}"></div>`).join('')}</div>
-  <div class="small mut">Scenario: the deposit per row is your ticket capped at 0.5% of the row’s TVL (floor $250). Verdicts, nets and break-evens re-price as you change it; implied values do not move. FARM means the net clears your $/h wage.</div>`;
+  <div class="small mut">Scenario: the deposit per row is your ticket capped at 0.5% of the row’s TVL (floor $250). Verdicts and nets re-price as you change it; implied values do not move.</div>`;
 }
 
 function boardTableHtml(live) {
@@ -184,7 +183,7 @@ function boardTableHtml(live) {
     <td class="n r">${v.break_even_usd ? fmt$(v.break_even_usd) : '—'}</td>
     <td class="small">${esc(row.archetype)}<span class="sub2">${row.plan_steps} steps · ${row.plan_hours.toFixed(1)} h</span></td></tr>`;
   }).join('');
-  return `<div class="small mut" style="margin:8px 0">${items.length} of ${baseBoard.rows.length} rows · click a row for its full page — build-up, blind peers, verdict maths, ten-step plan</div>
+  return `<div class="small mut" style="margin:8px 0">${items.length} of ${baseBoard.rows.length} rows · click a row for its full page</div>
   <table><thead><tr><th>Rank</th><th>Protocol</th><th class="r">TVL</th><th class="r">7d</th><th class="r">Age</th><th>Odds</th><th class="r">If it launches</th><th class="r">Implied</th><th>Verdict · net</th><th class="r">Net/hour</th><th class="r">Break-even</th><th>Plan</th></tr></thead>
   <tbody>${rows || '<tr><td colspan="12" class="mut">No rows match the filters.</td></tr>'}</tbody></table>`;
 }
@@ -243,13 +242,14 @@ function detailHtml(slug) {
   <div class="cols2">
     <div class="panel"><h2>Value build-up — <b>launchValue()</b></h2>
       <table><thead><tr><th>Step</th><th class="r">Factor</th><th class="r">Running value</th></tr></thead><tbody>${partRows}
-      <tr class="term"><td>launchOdds()<span class="sub2">the peers’ record at its age, family and category</span></td><td class="r">×${odds.toFixed(3)}</td><td class="r"><b>${fmt$(row.implied_value_usd)}</b></td></tr></tbody></table>
-      <p class="small mut">Held-out range P25–P75 ${fmt$(row.range_2575[0])} – ${fmt$(row.range_2575[1])} · P10–P90 ${fmt$(row.range_1090[0])} – ${fmt$(row.range_1090[1])} · bootstrap rank ${Math.round(row.rank_range[0])}–${Math.round(row.rank_range[1])} over 200 refits — the model’s measured miss, not a confidence promise.</p></div>
-    <div class="panel"><h2>Nearest priced peers — the model asked blind</h2>
+      <tr class="term"><td>launchOdds()<span class="sub2">the peers’ record at its age, family and category</span></td><td class="r">×${odds.toFixed(3)}</td><td class="r"><b>${fmt$(row.implied_value_usd)}</b></td></tr>
+      <tr class="term"><td>next-12-months hazard<span class="sub2">derived from the same fitted curve — (F(age + 1) − F(age)) / (1 − F(age)): of peers still tokenless at this age, the share recording a token within a year. A derived read; it prices nothing.</span></td><td class="r">${fmtPct(M.launchHazard12m(oddsModel, growth, f), 1)}</td><td class="r">—</td></tr></tbody></table>
+      <p class="small mut">Held-out range P25–P75 ${fmt$(row.range_2575[0])} – ${fmt$(row.range_2575[1])} · P10–P90 ${fmt$(row.range_1090[0])} – ${fmt$(row.range_1090[1])} · bootstrap rank ${Math.round(row.rank_range[0])}–${Math.round(row.rank_range[1])} over 200 refits.</p></div>
+    <div class="panel"><h2>Nearest priced peers — asked blind</h2>
       <table><thead><tr><th>Peer</th><th class="r">TVL</th><th class="r">Actual cap</th><th class="r">Blind guess</th><th class="r">Miss</th></tr></thead><tbody>${peerRows}</tbody></table>
-      <p class="small mut">Each guess comes from a fit that never saw that protocol. Median miss across ${valueModel.poolSize} priced tokens: ×${valueModel.miss.testA.toFixed(2)} — the honest precision of every number here.</p></div>
+      <p class="small mut">Each guess comes from a fit that never saw that protocol. Median miss across ${valueModel.poolSize} priced tokens: ×${valueModel.miss.testA.toFixed(2)}.</p></div>
   </div>
-  <div class="panel"><h2>Verdict — <b>verdictFor()</b> at your scenario</h2>
+  <div class="panel"><h2>Verdict — <b>verdictFor()</b></h2>
       <table><tbody class="term">${[
         ['Deposit placed (ticket capped at 0.5% of TVL)', money2(v.deposit_usd)],
         [`Drop slice at ${(state.scenario.drop_share * 100).toFixed(1)}% share`, money2(v.slice_usd)],
@@ -259,11 +259,12 @@ function detailHtml(slug) {
         [`Verdict at your $${state.scenario.time_value_usd}/h wage bar`, `<span class="verdict v-${v.verdict}">${v.verdict}</span>`],
         ['Break-even ticket', v.break_even_usd ? `${money2(v.break_even_usd)} — smallest ticket that turns FARM` : 'no ticket pays at this wage and share'],
       ].map(([l, val]) => `<tr><td>${l}</td><td class="r">${val}</td></tr>`).join('')}</tbody></table>
-      <h2 style="margin-top:14px">Net sensitivity — drop share × ticket</h2>
+      <p class="small mut">Expected value, the same maths read as a bet: if it launches, the drop on this deposit is ${money2(launch * state.scenario.drop_share * (v.deposit_usd / (p.tvl_usd + v.deposit_usd)))}; at ${fmtPct(odds, 1)} odds the expected drop is ${money2(v.slice_usd)}; minus ${money2(v.fees_usd)} of fees and ${money2(v.opportunity_usd)} of forgone interest, the expected value is <b>${signed$(v.net_usd)}</b> — ${signed$(v.net_per_hour)} an hour of hands-on time.</p>
+      <h2 style="margin-top:14px">Net by drop share × ticket</h2>
       <table><thead><tr><th>Share</th>${[1000, 5000, 25000].map((t) => `<th class="r">${fmt$(t)}</th>`).join('')}</tr></thead><tbody>${grid}</tbody></table></div>
   <div class="panel"><h2>The farm plan — <b>farmPlan()</b> · ${esc(plan.archetype)} · ${plan.steps.length} steps · ${plan.hours.toFixed(1)} hours · fees ${money2(plan.fees_usd)}</h2>
     <ol class="steps">${stepRows}</ol>
-    <p class="small mut">The same strings board.json carries, generated per category from the row’s chain, TVL and scenario.</p></div>
+    <p class="small mut">The same strings board.json carries.</p></div>
   ${footer()}`;
 }
 
@@ -271,13 +272,14 @@ function methodPanel() {
   const o = data.model.odds;
   return `<div class="panel"><h2>Method — the functions, the keep rule, the assumptions</h2>
     <table><tbody class="term">${[
-      ['impliedValue(f)', 'launchValue(f) × launchOdds(f), rounded — the board’s number'],
+      ['impliedValue(f)', 'launchValue(f) × launchOdds(f), rounded'],
       ['launchValue(f)', 'the fitted size curve at f’s TVL, plus the terms that survived testing'],
-      ['launchOdds(f)', 'a logit on the dated record: age, name family, category record'],
+      ['launchOdds(f)', 'a logit on the dated record: age, name family, category record, family size'],
+      ['launchHazard12m(f)', 'the fitted curve’s next-year hazard at f’s age — derived and printed, never priced with'],
       ['ledgerOf()', 'every protocol in one named group; the groups sum to the snapshot'],
-      ['farmPlan(f) · verdictFor()', 'ten steps per category with cost and time · slice − fees − forgone interest vs your wage'],
+      ['farmPlan(f) · verdictFor()', 'ten steps with cost and time · slice − fees − forgone interest vs your wage'],
     ].map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table>
-    <p class="small">Keep rule: a term joins the model only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds. Dropped terms stay in the tables above with their numbers, the placebo control included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%) before any fit. The odds sign is whatever the record says — here the odds <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) are read at the pool median age, ${o.median_age_years.toFixed(2)} years. Scenario defaults: ticket $${M.DEFAULT_SCENARIO.ticket_usd.toLocaleString('en-US')}, drop share ${(M.DEFAULT_SCENARIO.drop_share * 100).toFixed(0)}%, ${M.DEFAULT_SCENARIO.horizon_weeks} weeks, T-bill ${(M.DEFAULT_SCENARIO.tbill_rate * 100).toFixed(0)}%, your time $${M.DEFAULT_SCENARIO.time_value_usd}/h. Fees come from the plan’s steps: a per-chain gas table in the code (Ethereum $3.20, most L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed; deposits are sizeDeposit() — the ticket capped at 0.5% of TVL, floor $250.</p>
+    <p class="small">Keep rule: a term joins only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds. Dropped terms stay in the tables above, the placebo control included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%) before any fit. The odds sign is whatever the record says — here they <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) are read at the pool median age, ${o.median_age_years.toFixed(2)} years. Fees come from the plan’s steps: a per-chain gas table in the code (Ethereum $3.20, most L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed.</p>
   </div>`;
 }
 
@@ -303,7 +305,7 @@ function ledgerGroupHtml(key) {
   }).join('');
   return `${header(priced ? 'trading' : 'board')}<a class="back" href="#/board">← back to the board</a>
   <div class="panel"><h2>${esc(g.label)} — ${g.count}</h2>
-  ${priced ? '<p class="small mut">Fitted = the final model at its own TVL; blind guess = a refit that never saw it. The gap is the miss that sets every range on the board.</p>' : ''}
+  ${priced ? '<p class="small mut">Fitted = the final model at its own TVL; blind guess = a refit that never saw it.</p>' : ''}
   <table><thead><tr><th>Protocol</th><th class="r">TVL</th><th></th></tr></thead><tbody>${items}</tbody></table></div>${footer()}`;
 }
 

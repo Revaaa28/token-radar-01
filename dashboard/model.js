@@ -1,13 +1,11 @@
 'use strict';
 /*
- * LaunchScope's model in plain script form — the same code the board was built with.
- * The page loads the snapshot extract (data.js), refits the published model from it,
- * and compares the result against the shipped board. No network, no clock, no
- * unseeded randomness. impliedValue(f) = launchValue(f) x launchOdds(f): a log-log
- * size curve fitted on the priced tokens, read through a Brier-scored odds logit.
+ * LaunchScope's model in plain script form — the board's own code.
+ * The page refits the published model from data.js and compares it against the
+ * shipped board. No network, no clock, no unseeded randomness.
  */
 window.LS_MODEL = (() => {
-  const MODEL_VERSION = 'launchfit-1';
+  const MODEL_VERSION = 'launchfit-2';
   const BOOTSTRAP_REFITS = 200;
   const BOOTSTRAP_SEED = 20261114;
   const DAY_MS = 86_400_000;
@@ -103,7 +101,7 @@ window.LS_MODEL = (() => {
     return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
   }
 
-  // ------------------------------------------------------------ protocol facts
+  // --- protocol facts
 
   function nameStem(name) {
     const cleaned = name
@@ -137,8 +135,12 @@ window.LS_MODEL = (() => {
     }));
     const stems = protocols.map((p) => nameStem(p.name));
     const stemRecords = new Map();
+    const stemCounts = new Map();
+    const stemPriced = new Map();
     protocols.forEach((p, i) => {
+      stemCounts.set(stems[i], (stemCounts.get(stems[i]) ?? 0) + 1);
       if (data.protocols[i][8]) stemRecords.set(stems[i], (stemRecords.get(stems[i]) ?? 0) + 1);
+      if ((p.mcap_usd ?? 0) > 0) stemPriced.set(stems[i], (stemPriced.get(stems[i]) ?? 0) + 1);
     });
     return protocols.map((p, i) => {
       const t = data.protocols[i];
@@ -150,6 +152,8 @@ window.LS_MODEL = (() => {
         ageYears: ageDays === null ? null : ageDays / 365.25,
         recordsToken: selfRecords,
         kin: (stemRecords.get(stems[i]) ?? 0) > (selfRecords ? 1 : 0),
+        stemCount: stemCounts.get(stems[i]) ?? 1,
+        kinPriced: (stemPriced.get(stems[i]) ?? 0) > ((p.mcap_usd ?? 0) > 0 ? 1 : 0),
         aside: asideReason(p),
         watchlist: t[9] === 1,
       };
@@ -163,7 +167,7 @@ window.LS_MODEL = (() => {
     return { lo, hi, winsor: (change) => clamp(change ?? 0, lo, hi) };
   }
 
-  // ------------------------------------------------------------ the value model
+  // --- the value model
 
 
   function valueDesign(pool, growth) {
@@ -221,10 +225,7 @@ window.LS_MODEL = (() => {
   }
 
 
-  // The page refits the published model: the term tests themselves are the build's work
-  // (printed from data.js and re-run by the lane's checker against this file's board).
-  // Everything the board is made of — coefficients, offsets, bands, coverage, standard
-  // errors — is refit here from the extract, and the checksum proves it matches.
+  // The page refits the published model; the checksum proves the refit matches.
   const keptTerms = (pub) => pub.terms.filter((t) => t.kept && t.name !== 'flat median multiple' && t.name !== 'base rate of peers').map((t) => t.name);
 
   function fitValueModel(facts, growth, pub) {
@@ -295,7 +296,7 @@ window.LS_MODEL = (() => {
     return launchValueParts(model, growth, f).reduce((s, step) => s * step.factor, 1);
   }
 
-  // ------------------------------------------------------------ the odds model
+  // --- the odds model
 
 
   function shrunkCategoryRates(rows) {
@@ -327,6 +328,8 @@ window.LS_MODEL = (() => {
         case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
         case 'chains': return Math.log(f.protocol.chains.length);
         case 'catrate': return ratesRecord[f.protocol.category ?? ''] ?? baseRate;
+        case 'stemcount': return Math.log(f.stemCount);
+        case 'kinpriced': return f.kinPriced ? 1 : 0;
         default: return 0;
       }
     };
@@ -352,6 +355,15 @@ window.LS_MODEL = (() => {
     return clamp(sigmoid(model.beta, x), 0.02, 0.97);
   }
 
+  // The next-twelve-months hazard, derived from the fitted odds curve.
+  function launchHazard12m(model, growth, f) {
+    const age = f.ageYears ?? model.medianAgeYears;
+    const raw = (a) => { const aged = { ...f, ageYears: a }; return sigmoid(model.beta, [1, ...model.terms.map((t) => model.column(t, aged))]); };
+    const now = raw(age);
+    const later = raw(age + 1);
+    return clamp((later - now) / Math.max(1 - now, 1e-6), 0, 0.999);
+  }
+
   function impliedValue(value, odds, growth, f) {
     return Math.max(1, Math.round(launchValue(value, growth, f) * launchOdds(odds, growth, f)));
   }
@@ -373,7 +385,7 @@ window.LS_MODEL = (() => {
     return (h >>> 0).toString(16).padStart(8, '0');
   }
 
-  // ------------------------------------------------------------ plans and verdicts
+  // --- plans and verdicts
 
   const GAS_USD = {
     Ethereum: 3.2, Polygon: 0.02, Arbitrum: 0.1, Optimism: 0.08, Base: 0.05,
@@ -493,7 +505,7 @@ window.LS_MODEL = (() => {
     return `${step.tag} · ${step.text} ${cost}. ${time}.`;
   }
 
-  // ------------------------------------------------------------ the ledger and the board
+  // --- the ledger and the board
 
   const LEDGER_LABELS = {
     'ranked-watchlist': 'Ranked · watchlist',
@@ -571,6 +583,8 @@ window.LS_MODEL = (() => {
         age_days: r.f.ageDays,
         launch_value_usd: Math.round(r.launch),
         odds: Math.round(r.odds * 1000) / 1000,
+        hazard_12m: Math.round(launchHazard12m(odds, growth, r.f) * 1000) / 1000,
+        drop_if_launches_usd: Math.round(r.launch * scenario.drop_share * (plan.verdict.deposit_usd / (r.f.protocol.tvl_usd + plan.verdict.deposit_usd))),
         range_2575: [rng(value.bandQuantiles.p25), rng(value.bandQuantiles.p75)],
         range_1090: [rng(value.bandQuantiles.p10), rng(value.bandQuantiles.p90)],
         rank_range: [quantile(ranks, 0.25), quantile(ranks, 0.75)],
@@ -589,7 +603,7 @@ window.LS_MODEL = (() => {
 
   return {
     DEFAULT_SCENARIO, factsFromData, growthScale, fitValueModel, fitOddsModel,
-    launchValue, launchValueParts, launchOdds, impliedValue, modelChecksum,
+    launchValue, launchValueParts, launchOdds, launchHazard12m, impliedValue, modelChecksum,
     verdictFor, farmPlan, ledgerOf, buildBoard,
   };
 })();
