@@ -1,21 +1,21 @@
-// LaunchScope: a peer-priced token launch radar (make.fun token-radar-01, Node 22, standard
-// library only, fully deterministic — no clock, no randomness, no network).
+// LaunchScope: a fitted token launch radar (make.fun token-radar-01, Node 22, standard
+// library only, fully deterministic — no clock, no unseeded randomness, no network).
 //
 //   node main.ts --input <snapshot.json|directory> [--output <dir>]
 //
-// Reads the sealed snapshot, prices every pre-token protocol from its live category peers with
-// lib/model.ts, refuses a board the gate would refuse, then writes board.json and data.js,
-// copies dashboard/ and screenshots/ alongside them, and writes dossier.json last with the
-// vendored make.fun library — the dossier is rebuilt by the scorer from those same files, so
-// it must be the final write. Outside the grader's container, MAKEFUN_OUTPUT_DIR or --output
-// stands in for /output:
+// Reads the sealed snapshot, fits the launch model of lib/model.ts on it (every term tested
+// held-out before it is kept), writes board.json and data.js, copies dashboard/ and
+// screenshots/ alongside them, and writes dossier.json last with the vendored make.fun
+// library — the dossier is rebuilt by the scorer from those same files, so it must be the
+// final write. Outside the grader's container, MAKEFUN_OUTPUT_DIR or --output stands in
+// for /output:
 //
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildFacts, buildRadar, countProtocolNameHits, dataScript, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -48,7 +48,16 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
+
+// The model's honesty check on itself: no protocol may be named in the shipped source.
+const sourceTexts: string[] = [];
+for (const rel of ['main.ts', 'lib/model.ts', 'dashboard/index.html', 'dashboard/app.css', 'dashboard/app.js', 'dashboard/model.js']) {
+  const path = join(here, rel);
+  if (existsSync(path)) sourceTexts.push(readFileSync(path, 'utf8'));
+}
+const namesInCode = countProtocolNameHits(sourceTexts, buildFacts(snapshot));
+
+const { board, radar } = buildRadar(snapshot, namesInCode);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) fail(`the model wrote a board the gate refuses: ${issue}`, 1);
 
@@ -80,9 +89,10 @@ if (shots.length < 3) {
 // The dossier is written last: the scorer rebuilds it from this output and compares bytes.
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, DOSSIER_CAPS));
 
-const c = radar.counts;
+const ledgerTotal = radar.ledger.reduce((s, g) => s + g.count, 0);
 process.stdout.write(
-  `launchscope: ${c.protocols_scanned} protocols scanned, ${c.pre_token_found} pre-token found, ` +
-    `${board.length} rows ranked (${c.early_size} early below the floor, ${c.watchlist_size} watchlist), ` +
-    `${c.live_size} live set aside; dashboard ${dashFiles.length} files, ${shots.length} screenshots\n`,
+  `launchscope: ${radar.meta.protocol_count} protocols scanned and ${ledgerTotal} accounted for in the ledger, ` +
+    `${board.length} rows ranked (watchlist ${snapshot.watchlist.length} of ${snapshot.watchlist.length}), ` +
+    `model checksum ${radar.meta.checksum}, ${namesInCode} protocol names in the code; ` +
+    `dashboard ${dashFiles.length} files, ${shots.length} screenshots\n`,
 );
