@@ -11,7 +11,7 @@ const liveRows = () => bb.rows.map((r) => ({ row: r, plan: M.farmPlan(fb.get(r.s
 const stepsHtml = (plan) => plan.steps.map((x) => `<li><span class="tag">${esc(x.tag)}</span> ${esc(x.text)} <span class="meta">${x.cost_usd === 0 ? 'free' : money2(x.cost_usd)} · ${x.minutes === 0 ? 'no time' : x.minutes >= 60 ? `${(x.minutes / 60).toFixed(1)} h` : `${x.minutes} min`}</span></li>`).join('');
 
 function header(active) {
-const tabs = [['board', 'Launch board'], ['evidence', 'Evidence'], ['trading', 'Already trading']]
+const tabs = [['board', 'Launch board'], ['trading', 'Already trading']]
 .map(([v, l]) => `<button data-nav="${v}" class="${active === v ? 'on' : ''}">${l}</button>`).join('');
 return `<div class="topbar"><div><div class="wordmark">LAUNCH<b>SCOPE</b></div>
 <div class="tagline">Pre-token protocols priced by a model fitted on the ones that launched</div></div>
@@ -47,36 +47,27 @@ return `<svg viewBox="0 0 ${W} ${H}" width="100%">${grid}
 <path d="${line(Math.exp(vm.bandQuantiles.p25))}" stroke="#8ba0b8" stroke-dasharray="3 3" fill="none"/>${dotsP}${dotsT}
 <text x="${PL}" y="${H - 6}" fill="#5b7189" font-size="9">TVL → (log) · blue priced · green implied · dashed P25–P75</text></svg>`;
 }
-const scatterHtml = () => `<div class="panel"><h2>The fit — implied value against TVL</h2>${scatterSvg(660,300)}</div>`;
+const signLine = (terms) => terms.filter((t) => t.kept && t.sign !== null && t.sign !== undefined).map((t) => `${esc(t.name)} ${Math.round(t.sign * 100)}%`).join(' · ');
 
-function termTable(pub, kind, compact) {
-const rows = pub.terms.map((t) => `<tr class="term"><td>${esc(t.name)}${compact ? '' : `<span class="sub2">${esc(t.detail)}</span>`}</td>
+function termTable(pub, kind) {
+const rows = pub.terms.map((t) => `<tr class="term"><td>${esc(t.name)}</td>
 <td class="r">${kind === 'value' ? `×${t.test_a.toFixed(2)}` : t.test_a.toFixed(3)}</td>
 <td class="r">${kind === 'value' ? `×${t.test_b.toFixed(2)}` : t.test_b.toFixed(3)}</td>
-${compact ? '' : `<td class="r">${t.sign === null || t.sign === undefined ? '—' : `${Math.round(t.sign * 100)}%`}</td>`}
-<td class="${t.kept ? 'kept' : 'drop'}">${t.name === 'flat median multiple' || t.name === 'base rate of peers' ? (compact ? 'base' : 'the starting point') : t.kept ? 'KEPT' : 'dropped'}</td></tr>`).join('');
-return `<table><thead><tr><th>Candidate term</th><th class="r">${kind === 'value' ? (compact ? 'LOO miss' : 'Leave-one-out miss') : (compact ? '10-fold Brier' : 'Ten-fold Brier')}</th><th class="r">${compact ? 'Walk-fwd' : 'Walk-forward'}</th>${compact ? '' : '<th class="r">Sign holds</th>'}<th>Verdict</th></tr></thead><tbody>${rows}</tbody></table>`; }
+<td class="${t.kept ? 'kept' : 'drop'}">${t.name === 'flat median multiple' || t.name === 'base rate of peers' ? 'base' : t.kept ? 'KEPT' : 'dropped'}</td></tr>`).join('');
+return `<table><thead><tr><th>Candidate term</th><th class="r">${kind === 'value' ? 'LOO miss' : '10-fold Brier'}</th><th class="r">Walk-fwd</th><th>Verdict</th></tr></thead><tbody>${rows}</tbody></table>`; }
 
 function evidenceBandHtml() { const v = data.model.value, o = data.model.odds; const top = bb.rows[0]; const f = fb.get(top.slug); let acc = 1;
 const running = M.launchValueParts(vm, growth, f).map((p) => { acc *= p.factor; return `${esc(p.label)} ${fmt$(acc)}`; }); const odds = M.launchOdds(om, growth, f);
 return `<div class="panel band">
 <div class="bandcol"><h2>Priced by a fitted model — <b>impliedValue()</b></h2>
 <div class="formula sm">impliedValue(${esc(top.name)}) = ${running.join(' → ')} → launchValue ${fmt$(top.launch_value_usd)} × launchOdds ${fmtPct(odds,1)} = <b>${fmt$(top.implied_value_usd)}</b></div>
-<p class="small mut">ln(cap) = ${vm.beta[0].toFixed(3)} + ${vm.beta[1].toFixed(3)} ± ${vm.betaSe[1].toFixed(3)} · ln(TVL) on ${vm.poolSize} priced tokens, offsets shrunk K = ${vm.categoryK}. Sign holds: share of 200 bootstrap refits agreeing in sign.</p>
+<p class="small mut">ln(cap) = ${vm.beta[0].toFixed(3)} + ${vm.beta[1].toFixed(3)} ± ${vm.betaSe[1].toFixed(3)} · ln(TVL) on ${vm.poolSize} priced tokens, offsets shrunk K = ${vm.categoryK}. Sign holds (200 refits): ${signLine(v.terms)}.</p>
 ${scatterSvg(400,118)}</div>
-<div class="bandcol"><h2>Value terms — median cap miss</h2>${termTable(v,'value',true)}
+<div class="bandcol"><h2>Value terms — median cap miss</h2>${termTable(v,'value')}
 <p class="small mut">Range honesty, held-out: P25–P75 holds ${fmtPct(v.coverage.p50,1)} (claims 50%), P10–P90 ${fmtPct(v.coverage.p80,1)} (claims 80%). Era: older ${fmtPct(v.coverage.era_early[0],1)} / ${fmtPct(v.coverage.era_early[1], 1)}, newer ${fmtPct(v.coverage.era_late[0], 1)} / ${fmtPct(v.coverage.era_late[1],1)}.</p></div>
-<div class="bandcol"><h2>Odds terms — Brier score</h2>${termTable(o,'odds',true)}
-<p class="small mut">Final Brier ${o.brier.a.toFixed(3)} / ${o.brier.b.toFixed(3)} vs base rate ${o.base_brier.a.toFixed(3)} / ${o.base_brier.b.toFixed(3)} (${o.pool} dated, base ${fmtPct(o.base_rate,1)}).</p></div>
+<div class="bandcol"><h2>Odds terms — Brier score</h2>${termTable(o,'odds')}
+<p class="small mut">Final Brier ${o.brier.a.toFixed(3)} / ${o.brier.b.toFixed(3)} vs base rate ${o.base_brier.a.toFixed(3)} / ${o.base_brier.b.toFixed(3)} (${o.pool} dated, base ${fmtPct(o.base_rate,1)}). Sign holds (200 refits): ${signLine(o.terms)}.</p></div>
 </div>`;
-}
-
-function evidenceHtml() { const v = data.model.value, o = data.model.odds;
-return `<div class="panel"><h2>Term evidence — every candidate tested, the failures kept</h2>
-<h2 style="margin-top:4px">Value terms — median cap miss</h2>${termTable(v,'value',false)}
-<p class="small mut">Final: ${esc(vm.terms.join(' + '))} · miss ×${v.miss.a.toFixed(2)} / ×${v.miss.b.toFixed(2)} vs flat ×${v.baseline.a.toFixed(2)} / ×${v.baseline.b.toFixed(2)}. Range honesty, held-out: P25–P75 ${fmtPct(v.coverage.p50,1)} (claims 50%), P10–P90 ${fmtPct(v.coverage.p80,1)} (claims 80%); by era — older ${fmtPct(v.coverage.era_early[0],1)} / ${fmtPct(v.coverage.era_early[1], 1)}, newer ${fmtPct(v.coverage.era_late[0], 1)} / ${fmtPct(v.coverage.era_late[1],1)}.</p>
-<h2 style="margin-top:14px">Odds terms — Brier score</h2>${termTable(o,'odds',false)}
-<p class="small mut">Final Brier ${o.brier.a.toFixed(3)} / ${o.brier.b.toFixed(3)} vs base rate ${o.base_brier.a.toFixed(3)} / ${o.base_brier.b.toFixed(3)} on ${o.pool} dated protocols (base rate ${fmtPct(o.base_rate,1)}).</p></div>`;
 }
 
 const LEDGER_COLORS = { 'ranked-watchlist': '#ffb02e', 'ranked-off-list': '#3ef2b6', 'ranked-early': '#2a9d8f', 'token-priced': '#4c7dd9', 'token-no-cap': '#5b7189', 'out-bridge': '#8a6fd6', 'out-liquid-staking': '#c65d8f', 'out-exchange': '#a35d3f', 'out-wrapped': '#7d8590', 'out-versioned': '#5f6b7a' }; function ledgerHtml() { const total = lg.reduce((s, g) => s + g.count, 0);
@@ -142,7 +133,7 @@ return `<div class="small mut" style="margin:8px 0">${items.length} of ${bb.rows
 function renderBoard() {
 const categories = [...new Set(bb.rows.map((r) => r.category).filter(Boolean))].sort(); const live = liveRows();
 app.innerHTML = `${header('board')}<div id="kpis">${kpiHtml()}</div>${evidenceBandHtml()}${ledgerHtml()}<div id="stripzone">${tierStripHtml(live)}</div>${controlsHtml(categories)}
-<div id="boardtable">${boardTableHtml(live)}</div>${scatterHtml()}${methodPanel()}${footer()}`;
+<div id="boardtable">${boardTableHtml(live)}</div>${methodPanel()}${footer()}`;
 } function refreshBoard() { const k = document.getElementById('kpis'); const s = document.getElementById('stripzone'); const t = document.getElementById('boardtable'); if (!k || !t) return renderBoard(); const live = liveRows(); k.innerHTML = kpiHtml(); if (s) s.innerHTML = tierStripHtml(live); t.innerHTML = boardTableHtml(live); }
 
 function detailHtml(slug) { const f = fb.get(slug);
@@ -161,11 +152,7 @@ const plan = M.farmPlan(f, row.implied_value_usd, state.scenario); const v = pla
 .filter((g) => g.recordsToken && (g.protocol.mcap_usd ?? 0) > 0 && g.ageDays !== null && vm.looPredictions[g.protocol.slug])
 .map((g) => ({ g, d: Math.abs(Math.log(g.protocol.tvl_usd / p.tvl_usd)) + (g.protocol.category === p.category ? 0 : 0.35) }))
 .sort((a, b) => a.d - b.d).slice(0, 5); const peerRows = peers.map(({ g }) => { const guess = vm.looPredictions[g.protocol.slug];
-return `<tr class="term"><td>${esc(g.protocol.name)}</td><td class="r">${fmt$(g.protocol.tvl_usd)}</td><td class="r">${fmt$(g.protocol.mcap_usd)}</td><td class="r">${fmt$(guess)}</td><td class="r">×${Math.exp(Math.abs(Math.log(g.protocol.mcap_usd / guess))).toFixed(2)}</td></tr>`; }).join(''); const dropped = [
-...data.model.value.terms.filter((t) => !t.kept && t.name !== 'flat median multiple').map((t) => ({ t, kind: 'value', fmt: (x) => `×${x.toFixed(2)}` })),
-...data.model.odds.terms.filter((t) => !t.kept && t.name !== 'base rate of peers').map((t) => ({ t, kind: 'odds', fmt: (x) => x.toFixed(3) })),
-];
-const droppedRows = dropped.map(({ t, kind, fmt }) => `<tr class="term"><td>${esc(t.name)}<span class="sub2">${esc(t.detail)}</span></td><td>${kind}</td><td class="r">${fmt(t.test_a)}</td><td class="r">${fmt(t.test_b)}</td><td class="drop">dropped</td></tr>`).join(''); const baseAge = f.ageYears ?? om.medianAgeYears; const sensRows = [
+return `<tr class="term"><td>${esc(g.protocol.name)}</td><td class="r">${fmt$(g.protocol.tvl_usd)}</td><td class="r">${fmt$(g.protocol.mcap_usd)}</td><td class="r">${fmt$(guess)}</td><td class="r">×${Math.exp(Math.abs(Math.log(g.protocol.mcap_usd / guess))).toFixed(2)}</td></tr>`; }).join(''); const baseAge = f.ageYears ?? om.medianAgeYears; const sensRows = [
 ['TVL −30%', { ...f, protocol: { ...p, tvl_usd: p.tvl_usd * 0.7 } }],
 ['TVL +30%', { ...f, protocol: { ...p, tvl_usd: p.tvl_usd * 1.3 } }],
 ['Six more months tokenless', { ...f, ageYears: baseAge + 0.5, ageDays: (f.ageDays ?? Math.round(baseAge * 365.25)) + 183 }],
@@ -190,9 +177,6 @@ return `${header('board')}${head}
 <h2 style="margin-top:14px">What moves the value</h2>
 <table><thead><tr><th>Change</th><th class="r">Implied becomes</th><th class="r">Factor</th></tr></thead><tbody>${sensRows}</tbody></table>
 <p class="small mut">Each row re-runs impliedValue() with one input moved — the size curve answers TVL, the odds curve answers age.</p></div>
-<div class="panel"><h2>Tested, not used — the failures stay printed</h2>
-<table><thead><tr><th>Candidate term</th><th>Model</th><th class="r">First test</th><th class="r">Walk-forward</th><th>Verdict</th></tr></thead><tbody>${droppedRows}</tbody></table>
-<p class="small mut">Kept only when a term cuts the combined held-out score by ≥1% across both tests. These did not.</p></div>
 <div class="panel"><h2>The farm plan — <b>farmPlan()</b> · ${esc(plan.archetype)} · ${plan.steps.length} steps · ${row ? row.plan_hours : plan.hours} hours · fees ${money2(plan.fees_usd)}</h2>
 <ol class="steps">${stepsHtml(plan)}</ol>
 <p class="small mut">The same strings board.json carries.</p></div>
@@ -203,12 +187,9 @@ function methodPanel() { const o = data.model.odds;
 return `<div class="panel"><h2>Method — the functions, the keep rule, the assumptions</h2>
 <table><tbody class="term">${[
 ['impliedValue(f)','launchValue(f) × launchOdds(f), rounded'],['launchValue(f)','the fitted size curve at f’s TVL, plus the terms that survived testing'],['launchOdds(f)','a logit on the dated record: age, name family, category record, family size'],['launchHazard12m(f)','the fitted curve’s next-year hazard at f’s age — derived and printed, never priced with'],['ledgerOf()','every protocol in one named group; the groups sum to the snapshot'],['farmPlan(f) · verdictFor()','ten steps with cost and time · slice − fees − forgone interest vs your wage'],].map(([a,b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table>
-<p class="small">Keep rule: a term joins only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds. Sign holds print beside each kept term: the share of 200 bootstrap refits agreeing in sign. Dropped terms stay printed, placebo included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%). The odds sign is whatever the record says — here they <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) read at the pool median age, ${o.median_age_years.toFixed(2)} years. Fees: a per-chain gas table (Ethereum $3.20, L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed; the weekly check is read-only, priced $0; plan hours differ by archetype.</p>
+<p class="small">Keep rule: a term joins only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds. Sign holds print with the term tables above: the share of 200 bootstrap refits agreeing in sign. Dropped terms stay printed in those tables, placebo included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%). The odds sign is whatever the record says — here they <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) read at the pool median age, ${o.median_age_years.toFixed(2)} years. Fees: a per-chain gas table (Ethereum $3.20, L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed; the weekly check is read-only, priced $0; plan hours differ by archetype.</p>
 </div>`;
 }
-
-function evidencePageHtml() {
-return `${header('evidence')}${evidenceHtml()}${scatterHtml()}${methodPanel()}${footer()}`; }
 
 function tradingHtml() { const g = lg.find((x) => x.key === 'token-priced');
 const members = facts.filter((f) => f.recordsToken && (f.protocol.mcap_usd ?? 0) > 0).sort((a, b) => b.protocol.tvl_usd - a.protocol.tvl_usd); const items = members.map((f) => { const loo = vm.looPredictions[f.protocol.slug];
@@ -222,7 +203,6 @@ return `${header('trading')}<a class="back" href="#/board">← back to the board
 function render() {
 const parts = (location.hash || '#/board').replace(/^#\//, '').split('/');
 if (parts[0] === 'detail' && parts[1]) app.innerHTML = detailHtml(decodeURIComponent(parts[1]));
-else if (parts[0] === 'evidence') app.innerHTML = evidencePageHtml();
 else if (parts[0] === 'trading') app.innerHTML = tradingHtml(); else { renderBoard(); return; } window.scrollTo(0, 0); } window.addEventListener('hashchange', render); app.addEventListener('click', (e) => { const nav = e.target.closest('[data-nav]');
 if (nav) { location.hash = `#/${nav.dataset.nav}`; return; } const tier = e.target.closest('[data-tier]');
 if (tier) { state.tier = tier.dataset.tier; renderBoard(); window.scrollTo(0, 0); return; }
