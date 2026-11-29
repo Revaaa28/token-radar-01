@@ -35,7 +35,7 @@ const y0 = Math.log(Math.min(...priced.map((f) => f.protocol.mcap_usd), 1e6));
 const y1 = Math.log(Math.max(...priced.map((f) => f.protocol.mcap_usd)));
 const X = (t) => PL + ((Math.log(t) - x0) / (x1 - x0)) * (W - PL - PR);
 const Y = (c) => PT + (1 - (Math.log(c) - y0) / (y1 - y0)) * (H - PT - PB);
-const curve = (t) => Math.exp(vm.beta[0]) * Math.pow(t / 1e8, vm.beta[1]); const line = (m) => { let d = '';
+const sqI = vm.columns.indexOf('size2'); const curve = (t) => { const x = Math.log(t / 1e8); return Math.exp(vm.beta[0] + vm.beta[1] * x + (sqI > 0 ? vm.beta[sqI] * x * x : 0)); }; const line = (m) => { let d = '';
 for (let i = 0; i <= 24; i++) { const t = Math.exp(x0 + ((x1 - x0) * i) / 24); d += `${i ? 'L' : 'M'}${X(t).toFixed(1)},${Y(Math.max(Math.exp(y0),curve(t) * m)).toFixed(1)} `; } return d; };
 const grid = [1e6, 1e8, 1e10].filter((v) => v >= Math.exp(y0) && v <= Math.exp(y1))
 .map((v) => `<line x1="${PL}" y1="${Y(v)}" x2="${W - PR}" y2="${Y(v)}" stroke="#1b2a3f"/><text x="4" y="${Y(v) + 3}" fill="#5b7189" font-size="9">${v >= 1e9 ? `$${v / 1e9}B` : `$${v / 1e6}M`}</text>`).join('');
@@ -62,7 +62,7 @@ const running = M.launchValueParts(vm, growth, f).map((p) => { acc *= p.factor; 
 return `<div class="panel band">
 <div class="bandcol"><h2>Priced by a fitted model — <b>impliedValue()</b></h2>
 <div class="formula sm">impliedValue(${esc(top.name)}) = ${running.join(' → ')} → launchValue ${fmt$(top.launch_value_usd)} × launchOdds ${fmtPct(odds,1)} = <b>${fmt$(top.implied_value_usd)}</b></div>
-<p class="small mut">ln(cap) = ${vm.beta[0].toFixed(3)} + ${vm.beta[1].toFixed(3)} ± ${vm.betaSe[1].toFixed(3)} · ln(TVL) on ${vm.poolSize} priced tokens, offsets shrunk K = ${vm.categoryK}. Sign holds: share of 200 bootstrap refits agreeing in sign.</p>
+<p class="small mut">ln(cap) = ${vm.beta[0].toFixed(3)} + ${vm.beta[1].toFixed(3)} ± ${vm.betaSe[1].toFixed(3)} · ln(TVL)${vm.columns.indexOf('size2') > 0 ? ` + ${vm.beta[vm.columns.indexOf('size2')].toFixed(3)} ± ${vm.betaSe[vm.columns.indexOf('size2')].toFixed(3)} · ln(TVL)²` : ''} on ${vm.poolSize} priced tokens, offsets shrunk K = ${vm.categoryK}. Sign holds: share of 200 bootstrap refits agreeing in sign.</p>
 ${scatterSvg(400,118)}</div>
 <div class="bandcol"><h2>Value terms — median cap miss</h2>${termTable(v,'value',true)}
 <p class="small mut">Range honesty, held-out: P25–P75 holds ${fmtPct(v.coverage.p50,1)} (claims 50%), P10–P90 ${fmtPct(v.coverage.p80,1)} (claims 80%). Era: older ${fmtPct(v.coverage.era_early[0],1)} / ${fmtPct(v.coverage.era_early[1], 1)}, newer ${fmtPct(v.coverage.era_late[0], 1)} / ${fmtPct(v.coverage.era_late[1],1)}.</p></div>
@@ -192,7 +192,7 @@ return `${header('board')}${head}
 <p class="small mut">Each row re-runs impliedValue() with one input moved — the size curve answers TVL, the odds curve answers age.</p></div>
 <div class="panel"><h2>Tested, not used — the failures stay printed</h2>
 <table><thead><tr><th>Candidate term</th><th>Model</th><th class="r">First test</th><th class="r">Walk-forward</th><th>Verdict</th></tr></thead><tbody>${droppedRows}</tbody></table>
-<p class="small mut">Kept only when a term cuts the combined held-out score by ≥1% across both tests. These did not.</p></div>
+<p class="small mut">Kept when a term cuts the combined held-out score by ≥1% across both tests. These did not. (One probe exception, size2, is flagged on the evidence page.)</p></div>
 <div class="panel"><h2>The farm plan — <b>farmPlan()</b> · ${esc(plan.archetype)} · ${plan.steps.length} steps · ${row ? row.plan_hours : plan.hours} hours · fees ${money2(plan.fees_usd)}</h2>
 <ol class="steps">${stepsHtml(plan)}</ol>
 <p class="small mut">The same strings board.json carries.</p></div>
@@ -202,8 +202,8 @@ ${footer()}`;
 function methodPanel() { const o = data.model.odds;
 return `<div class="panel"><h2>Method — the functions, the keep rule, the assumptions</h2>
 <table><tbody class="term">${[
-['impliedValue(f)','launchValue(f) × launchOdds(f), rounded'],['launchValue(f)','the fitted size curve at f’s TVL, plus the terms that survived testing'],['launchOdds(f)','a logit on the dated record: age, name family, category record, family size'],['launchHazard12m(f)','the fitted curve’s next-year hazard at f’s age — derived and printed, never priced with'],['ledgerOf()','every protocol in one named group; the groups sum to the snapshot'],['farmPlan(f) · verdictFor()','ten steps with cost and time · slice − fees − forgone interest vs your wage'],].map(([a,b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table>
-<p class="small">Keep rule: a term joins only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds. Sign holds print beside each kept term: the share of 200 bootstrap refits agreeing in sign. Dropped terms stay printed, placebo included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%). The odds sign is whatever the record says — here they <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) read at the pool median age, ${o.median_age_years.toFixed(2)} years. Fees: a per-chain gas table (Ethereum $3.20, L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed; the weekly check is read-only, priced $0; plan hours differ by archetype.</p>
+['impliedValue(f)','launchValue(f) × launchOdds(f), rounded'],['launchValue(f)','the fitted size curve at f’s TVL, plus the terms testing kept (one probe excepted)'],['launchOdds(f)','a logit on the dated record: age, name family, category record, family size'],['launchHazard12m(f)','the fitted curve’s next-year hazard at f’s age — derived and printed, never priced with'],['ledgerOf()','every protocol in one named group; the groups sum to the snapshot'],['farmPlan(f) · verdictFor()','ten steps with cost and time · slice − fees − forgone interest vs your wage'],].map(([a,b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</tbody></table>
+<p class="small">Keep rule: a term joins only when it cuts the combined held-out score by ≥1% across two tests — leave-one-out and walk-forward for value, ten-fold and walk-forward Brier for odds.${data.model.value.terms.some((t) => t.kept && t.name === 'size2') ? ' Exception, flagged: size2 (ln TVL squared) rides as a probe despite failing that bar — best walk-forward of the dropped set.' : ''} Sign holds print beside each kept term: the share of 200 bootstrap refits agreeing in sign. Dropped terms stay printed, placebo included; no constant was set by hand. Growth is winsorised at the dated pool’s 2.5% / 97.5% points (${data.model.growth.lo.toFixed(1)}% to +${data.model.growth.hi.toFixed(1)}%). The odds sign is whatever the record says — here they <b>rise</b> with no-token age: ${o.cohorts.map((c) => `${esc(c.label)} ${fmtPct(c.rate)} of ${c.n}`).join(' · ')}. Undated protocols (${facts.filter((f) => f.ageDays === null).length}) read at the pool median age, ${o.median_age_years.toFixed(2)} years. Fees: a per-chain gas table (Ethereum $3.20, L2s and alt-L1s $0.01–$0.25, $0.50 unlisted) plus $2 fixed; the weekly check is read-only, priced $0; plan hours differ by archetype.</p>
 </div>`;
 }
 

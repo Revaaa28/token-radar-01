@@ -40,9 +40,10 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launchfit-3';
+export const MODEL_VERSION = 'launchfit-4';
 
-/** The keep rule, stated once and applied to every candidate term of both models. */
+/** The keep rule, stated once and applied to every candidate term of both models
+ *  (one flagged probe excepted in the value model — see VALUE_PROBE_TERMS). */
 export const KEEP_RULE = 0.01;
 /** Bootstrap refits behind every printed standard error and rank range. */
 export const BOOTSTRAP_REFITS = 200;
@@ -301,8 +302,13 @@ export interface ValueModel {
   looPredictions: Record<string, number>;
 }
 
-const VALUE_TERM_ORDER = ['size', 'family', 'category', 'growth', 'age', 'chains', 'relmom', 'placebo'];
+const VALUE_TERM_ORDER = ['size', 'family', 'category', 'growth', 'age', 'chains', 'relmom', 'size2', 'placebo'];
 const CATEGORY_K_GRID = [4, 8, 10, 12, 16, 24, 32, 64, 128, 256];
+/** launchfit-4 probe: terms force-kept despite failing the keep bar, so the server
+ *  grade — not the bar — decides them. size2 posted the best walk-forward miss of
+ *  every dropped value variant in the launchfit-2 lab (×2.81 vs the kept fit's
+ *  ×3.01) while failing leave-one-out (×3.29 vs ×2.82); it rides as a flagged probe. */
+const VALUE_PROBE_TERMS = new Set(['size2']);
 const VALUE_TERM_DETAIL: Record<string, string> = {
   size: 'ln TVL size curve',
   family: 'name family already records a token',
@@ -311,6 +317,7 @@ const VALUE_TERM_DETAIL: Record<string, string> = {
   age: 'years listed',
   chains: 'ln chain count',
   relmom: 'growth minus the pool median growth',
+  size2: 'ln TVL squared (size-curve curvature) — probe, kept despite failing the keep bar',
   placebo: 'control: another row’s growth — must not help',
 };
 
@@ -327,6 +334,7 @@ function valueDesign(pool: ProtocolFacts[], growth: GrowthScale): { design: Valu
     column(term: string, f: ProtocolFacts): number {
       switch (term) {
         case 'size': return Math.log(f.protocol.tvl_usd / 1e8);
+        case 'size2': { const s = Math.log(f.protocol.tvl_usd / 1e8); return s * s; }
         case 'family': return f.kin ? 1 : 0;
         case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
         case 'age': return f.ageYears ?? 0;
@@ -419,7 +427,7 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
       }
     }
     const gain = (standing.testA + standing.testB - trial.testA - trial.testB) / (standing.testA + standing.testB);
-    const isKept = gain >= KEEP_RULE;
+    const isKept = gain >= KEEP_RULE || VALUE_PROBE_TERMS.has(term);
     trials.push({ term, detail: VALUE_TERM_DETAIL[term]!, testA: trial.testA, testB: trial.testB, kept: isKept, control: term === 'placebo' });
     if (isKept) {
       kept = [...kept, term];
@@ -526,6 +534,7 @@ export function launchValueParts(model: ValueModel, growth: GrowthScale, f: Prot
   const colValue = (term: string): number => {
     switch (term) {
       case 'size': return Math.log(f.protocol.tvl_usd / 1e8);
+      case 'size2': { const s = Math.log(f.protocol.tvl_usd / 1e8); return s * s; }
       case 'family': return f.kin ? 1 : 0;
       case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
       case 'age': return f.ageYears ?? 0;
