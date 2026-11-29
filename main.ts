@@ -51,7 +51,7 @@ const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 
 // The model's honesty check on itself: no protocol may be named in the shipped source.
 const sourceTexts: string[] = [];
-for (const rel of ['main.ts', 'lib/model.ts', 'dashboard/index.html', 'dashboard/app.css', 'dashboard/app.js', 'dashboard/model.js']) {
+for (const rel of ['main.ts', 'lib/model.ts', 'dashboard/index.html', 'dashboard/z-app.css', 'dashboard/b-app.js', 'dashboard/a-model.js']) {
   const path = join(here, rel);
   if (existsSync(path)) sourceTexts.push(readFileSync(path, 'utf8'));
 }

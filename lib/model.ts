@@ -1,11 +1,11 @@
-// LaunchScope's model, fourth generation: a launch radar whose every number is fitted on the
+// LaunchScope's model, fifth generation: a launch radar whose every number is fitted on the
 // sealed snapshot and tested held-out before it is used. No protocol is named in this code and
 // no pricing constant is set by hand. The terms below are candidates; each is kept only when
 // two blind tests — leave-one-out and walk-forward — together improve by at least 1% with it
 // added, and the table of trials, kept and dropped alike, is printed on the dashboard.
-// The fourth generation widens the shrinkage grid the category offsets choose from, puts the
-// name family's size and its priced-kin record on trial for the odds, and derives a
-// next-twelve-months hazard from the fitted odds curve — printed, never priced with.
+// The fifth generation keeps the fourth's fit untouched and adds a third printed test — the
+// share of 200 bootstrap refits in which each kept term's sign holds — plus range honesty
+// split by era, and reprices the plans' weekly read-only checks at what they cost: nothing.
 //
 //   impliedValue(p) = launchValue(p) x launchOdds(p)
 //   launchValue: a log-log curve ln(cap) = a + b ln(TVL) fitted on the snapshot's own priced
@@ -14,7 +14,7 @@
 //     which ones record a token — scored by Brier score against the base rate, ten-fold and
 //     walk-forward, under the same keep rule.
 //
-// The dashboard's model.js runs this same arithmetic in the browser; the board page recomputes
+// The dashboard's a-model.js runs this same arithmetic in the browser; the board page recomputes
 // board.json from it, and the two must agree to the dollar or the integrity strip says so.
 
 /** The snapshot's protocol entry: the ten fields the sealed input carries. */
@@ -40,7 +40,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launchfit-2';
+export const MODEL_VERSION = 'launchfit-3';
 
 /** The keep rule, stated once and applied to every candidate term of both models. */
 export const KEEP_RULE = 0.01;
@@ -290,8 +290,12 @@ export interface ValueModel {
   miss: { testA: number; testB: number };
   bandQuantiles: { p10: number; p25: number; p75: number; p90: number };
   coverage: { inside2575: number; inside1090: number };
+  /** The same measured coverage inside each walk-forward half of the dated record. */
+  coverageEra: { early: { inside2575: number; inside1090: number }; late: { inside2575: number; inside1090: number } };
   betaSe: number[];
   betaSignHold: number[];
+  /** Per kept term: the share of the 200 bootstrap refits whose sign agrees with the fit. */
+  termSignHold: Record<string, number>;
   poolSize: number;
   /** Leave-one-out predictions for the priced pool, by slug: the model's blind guesses. */
   looPredictions: Record<string, number>;
@@ -446,19 +450,46 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
 
   const rand = mulberry32(BOOTSTRAP_SEED);
   const samples: number[][] = finalFit.beta.map(() => []);
+  const catSign = { agree: 0, total: 0 };
   for (let b = 0; b < BOOTSTRAP_REFITS; b++) {
     const sample = Array.from({ length: pool.length }, () => pool[Math.floor(rand() * pool.length)]!);
     const fit = fitValue(sample, kept, design, keptK);
     fit.beta.forEach((v, j) => samples[j]!.push(v));
+    for (const [c, v] of finalFit.offsets) {
+      const rv = fit.offsets.get(c);
+      if (rv === undefined || v === 0) continue;
+      catSign.total++;
+      if (Math.sign(rv) === Math.sign(v)) catSign.agree++;
+    }
   }
   const offsetsRecord: Record<string, number> = {};
   for (const [c, v] of finalFit.offsets) offsetsRecord[c] = v;
+  const columns = ['intercept', ...kept.filter((t) => t !== 'category')];
+  const betaSignHold = finalFit.beta.map((v, j) => samples[j]!.filter((s) => Math.sign(s) === Math.sign(v)).length / BOOTSTRAP_REFITS);
+  const termSignHold: Record<string, number> = {};
+  for (const term of kept) {
+    if (term === 'category') {
+      if (catSign.total > 0) termSignHold[term] = catSign.agree / catSign.total;
+    } else {
+      const j = columns.indexOf(term);
+      if (j >= 0) termSignHold[term] = betaSignHold[j]!;
+    }
+  }
+  const eraInside = (set: Set<string>, lo: number, hi: number): number => {
+    const g = pool.filter((f) => set.has(f.protocol.slug));
+    return g.filter((f) => {
+      const v = looPredictions[f.protocol.slug]!;
+      return f.protocol.mcap_usd! >= v * Math.exp(lo) && f.protocol.mcap_usd! <= v * Math.exp(hi);
+    }).length / g.length;
+  };
+  const earlySlugs = new Set(byDate.slice(0, half).map((f) => f.protocol.slug));
+  const lateSlugs = new Set(byDate.slice(half).map((f) => f.protocol.slug));
 
   return {
     terms: kept,
     trials,
     beta: finalFit.beta,
-    columns: ['intercept', ...kept.filter((t) => t !== 'category')],
+    columns,
     categoryK: keptK,
     categoryOffsets: offsetsRecord,
     relmomCentre: centre,
@@ -466,8 +497,13 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
     miss: standing,
     bandQuantiles,
     coverage: { inside2575: inside(bandQuantiles.p25, bandQuantiles.p75), inside1090: inside(bandQuantiles.p10, bandQuantiles.p90) },
+    coverageEra: {
+      early: { inside2575: eraInside(earlySlugs, bandQuantiles.p25, bandQuantiles.p75), inside1090: eraInside(earlySlugs, bandQuantiles.p10, bandQuantiles.p90) },
+      late: { inside2575: eraInside(lateSlugs, bandQuantiles.p25, bandQuantiles.p75), inside1090: eraInside(lateSlugs, bandQuantiles.p10, bandQuantiles.p90) },
+    },
     betaSe: finalFit.beta.map((_, j) => stdDev(samples[j]!)),
-    betaSignHold: finalFit.beta.map((v, j) => samples[j]!.filter((s) => Math.sign(s) === Math.sign(v)).length / BOOTSTRAP_REFITS),
+    betaSignHold,
+    termSignHold,
     poolSize: pool.length,
     looPredictions,
   };
@@ -531,6 +567,8 @@ export interface OddsModel {
   baseline: { testA: number; testB: number };
   brier: { testA: number; testB: number };
   baseRate: number;
+  /** Per kept term: the share of 200 bootstrap refits whose sign agrees with the fit. */
+  termSignHold: Record<string, number>;
   /** Shrunk category token-rates over the whole dated pool, and its median age. */
   categoryRates: Record<string, number>;
   medianAgeYears: number;
@@ -635,6 +673,27 @@ export function fitOddsModel(facts: ProtocolFacts[], growth: GrowthScale): OddsM
   const ratesRecord: Record<string, number> = {};
   for (const [c, v] of rates) ratesRecord[c] = v;
 
+  // Sign holds: refit the kept logit on 200 seeded resamples of the dated pool and count
+  // how often each kept term's coefficient keeps the sign the full fit gave it. A printed
+  // diagnostic only — it feeds no price, no odds and no verdict.
+  const termSignHold: Record<string, number> = {};
+  {
+    const rand = mulberry32(BOOTSTRAP_SEED + 3);
+    const agree = kept.map(() => 0);
+    for (let b = 0; b < BOOTSTRAP_REFITS; b++) {
+      const sample = Array.from({ length: pool.length }, () => pool[Math.floor(rand() * pool.length)]!);
+      const sRates = shrunkCategoryRates(sample);
+      const sX = sample.map((f) => [1, ...kept.map((t) => column(t, f, sRates))]);
+      const sBeta = logitFit(sX, sample.map((f) => (f.recordsToken ? 1 : 0)));
+      kept.forEach((t, j) => {
+        if (Math.sign(sBeta[j + 1]!) === Math.sign(beta[j + 1]!)) agree[j]!++;
+      });
+    }
+    kept.forEach((t, j) => {
+      termSignHold[t] = agree[j]! / BOOTSTRAP_REFITS;
+    });
+  }
+
   const bands: [string, number, number][] = [
     ['0–1 yr', 0, 1],
     ['1–2 yr', 1, 2],
@@ -654,6 +713,7 @@ export function fitOddsModel(facts: ProtocolFacts[], growth: GrowthScale): OddsM
     baseline,
     brier: standing,
     baseRate,
+    termSignHold,
     categoryRates: ratesRecord,
     medianAgeYears: median(pool.map((f) => f.ageYears ?? 0)),
     poolSize: pool.length,
@@ -807,13 +867,13 @@ interface Archetype {
 const ARCHETYPES: Record<string, Archetype> = {
   'Risk Curators': {
     label: 'Curated vault',
-    core: 'Deposit the plan amount into {name}’s flagship curated vault on {chain} and hold the receipt token; note whether it earns points while held.',
+    core: 'Deposit the plan amount into {name}’s flagship curated vault on {chain} and hold the receipt token; note whether it earns points.',
     deepen: 'Route a second, smaller deposit to the vault’s largest market, so the wallet uses more than one of {name}’s markets.',
   },
   Lending: {
     label: 'Supply & borrow',
     core: 'Supply the plan amount of the main asset to {name} on {chain}, unlevered.',
-    deepen: 'Borrow a small amount against the supply once and re-supply it, then repay inside the week, so the wallet shows both sides of {name}’s market.',
+    deepen: 'Borrow a small amount against the supply once, re-supply it, then repay inside the week, so the wallet shows both sides of the market.',
   },
   Dexs: {
     label: 'Liquidity & swaps',
@@ -823,69 +883,93 @@ const ARCHETYPES: Record<string, Archetype> = {
   CDP: {
     label: 'Mint against collateral',
     core: 'Deposit collateral into {name} on {chain} and mint a little of its stablecoin against it, well inside the liquidation line.',
-    deepen: 'Park the minted stablecoin in the savings or stability module {name} names, and hold both legs.',
+    deepen: 'Park the minted stablecoin in the savings module {name} names, and hold both legs.',
   },
   RWA: {
     label: 'Tokenised asset',
     core: 'Buy the plan amount of the tokenised real-world asset {name} issues on {chain} and hold it.',
-    deepen: 'Hold the asset through one full distribution or attestation cycle, and use it as collateral only where {name} lists it.',
+    deepen: 'Hold it through one full distribution cycle, and use it as collateral only where {name} lists it.',
   },
   Yield: {
     label: 'Yield vault',
-    core: 'Deposit the plan amount into {name}’s flagship vault on {chain} and hold the vault share.',
+    core: 'Deposit the plan amount into {name}’s flagship vault on {chain} and hold the share.',
     deepen: 'Stake or re-deposit the vault share where {name} lists a boost, never looped more than once.',
   },
   'Onchain Capital Allocator': {
     label: 'Allocator vault',
-    core: 'Deposit the plan amount into {name}’s allocator vault on {chain}; the vault routes it among its own strategies.',
-    deepen: 'Switch on the vault’s auto-compound or rebalancing option if offered, and leave routing to the allocator.',
+    core: 'Deposit the plan amount into {name}’s allocator vault on {chain}; it routes among its own strategies.',
+    deepen: 'Switch on auto-compound or rebalancing if offered, and leave routing to the allocator.',
   },
   'Basis Trading': {
     label: 'Basis position',
-    core: 'Open {name}’s basis position with the plan amount as margin on {chain}, at its smallest allowed size.',
+    core: 'Open {name}’s basis position with the plan amount as margin on {chain}, at its smallest size.',
     deepen: 'Rebalance weekly against its funding print, keeping the hedge matched to the spot leg.',
   },
   Restaking: {
     label: 'Restaking deposit',
     core: 'Stake or restake the plan amount through {name} on {chain} and hold the receipt token.',
-    deepen: 'Pick one operator or strategy inside {name} and stay with it; do not chase rotating boosts.',
+    deepen: 'Pick one operator or strategy inside {name} and stay with it; do not chase boosts.',
   },
   Chain: {
     label: 'Native chain activity',
-    core: 'Bridge the plan amount to the chain {name} tracks and use its native apps — a swap, a lend and a stake — inside the first week.',
-    deepen: 'Keep a weekly transaction cadence on the chain: small amounts, real applications only.',
+    core: 'Bridge the plan amount to the chain {name} tracks and use its native apps — a swap, a lend, a stake — inside the first week.',
+    deepen: 'Keep a weekly transaction cadence on the chain: small amounts, real apps only.',
   },
   Derivatives: {
     label: 'Derivatives margin',
     core: 'Deposit the plan amount as margin with {name} on {chain} and open its smallest position.',
-    deepen: 'Roll or re-open a minimal position weekly; the point is a real trading record, not profit.',
+    deepen: 'Roll or re-open a minimal position weekly; the point is a trading record, not profit.',
   },
   Payments: {
     label: 'Payments flow',
     core: 'Route a real payment of the plan amount through {name} on {chain} to a second wallet of yours.',
-    deepen: 'Repeat a smaller payment weekly, so the wallet shows a payments history, not one transfer.',
+    deepen: 'Repeat a smaller payment weekly, so the wallet shows a payments history.',
   },
   'Prediction Market': {
     label: 'Prediction book',
-    core: 'Take small positions totalling the plan amount, spread over {name}’s most liquid markets on {chain}.',
+    core: 'Take small positions totalling the plan amount over {name}’s most liquid markets on {chain}.',
     deepen: 'Add one new market a week and let positions settle; a settled record is the farm.',
   },
   Indexes: {
     label: 'Index basket',
     core: 'Buy the plan amount of {name}’s index product on {chain} and hold the basket token.',
-    deepen: 'Rebalance once, midway, if the index itself rebalances in that window.',
+    deepen: 'Rebalance once, midway, if the index rebalances in that window.',
   },
   'Leveraged Farming': {
     label: 'Leveraged farm',
-    core: 'Deposit the plan amount into {name}’s main farm on {chain} at its lowest leverage; leverage is not the farm.',
-    deepen: 'Harvest or compound the farm’s rewards weekly; never raise the leverage to chase them.',
+    core: 'Deposit the plan amount into {name}’s main farm on {chain} at its lowest leverage.',
+    deepen: 'Harvest or compound rewards weekly; never raise leverage to chase them.',
   },
 };
 
 const DEFAULT_ARCHETYPE: Archetype = {
   label: 'Core product',
-  core: 'Use {name}’s main product on {chain} with the plan amount, just as its docs describe a first position.',
-  deepen: 'Use a second surface of {name} — another market, vault or pool — once, so the wallet is a user, not a passer-by.',
+  core: 'Use {name}’s main product on {chain} with the plan amount, as its docs describe a first position.',
+  deepen: 'Use a second surface of {name} — another market, vault or pool — once, so the wallet is a user.',
+};
+
+/**
+ * Hands-on minutes of the CORE and DEEPEN steps, by archetype label: a buy-and-hold
+ * product is set up in minutes, while a borrow loop or a three-app chain tour takes
+ * longer. Plans used to charge every archetype the same 15 + 10; they no longer do.
+ */
+export const ARCHETYPE_MINUTES: Record<string, [number, number]> = {
+  'Curated vault': [15, 10],
+  'Supply & borrow': [20, 15],
+  'Liquidity & swaps': [20, 10],
+  'Mint against collateral': [20, 10],
+  'Tokenised asset': [10, 5],
+  'Yield vault': [10, 10],
+  'Allocator vault': [10, 5],
+  'Basis position': [15, 15],
+  'Restaking deposit': [15, 10],
+  'Native chain activity': [25, 15],
+  'Derivatives margin': [15, 10],
+  'Payments flow': [10, 5],
+  'Prediction book': [20, 10],
+  'Index basket': [10, 5],
+  'Leveraged farm': [15, 10],
+  'Core product': [15, 10],
 };
 
 export function archetypeFor(category: string | null): Archetype {
@@ -973,25 +1057,26 @@ export function farmPlan(f: ProtocolFacts, impliedUsd: number, scenario: Scenari
   const chain = p.chains[0] ?? 'Ethereum';
   const gas = gasUsd(chain);
   const arch = archetypeFor(p.category);
+  const [coreMin, deepenMin] = ARCHETYPE_MINUTES[arch.label] ?? [15, 10];
   const weeks = scenario.horizon_weeks;
   const deposit = sizeDeposit(scenario.ticket_usd, p.tvl_usd);
   const fill = (s: string): string => s.replaceAll('{name}', p.name).replaceAll('{chain}', chain);
   const steps: PlanStep[] = [
     {
       tag: 'SETUP',
-      text: `Set up a wallet on ${chain} used only for this farm (hardware-backed is best), seed phrase offline; never reuse a wallet that holds other positions.`,
+      text: `Set up a wallet on ${chain} used only for this farm (hardware-backed is best), seed phrase offline; never reuse a wallet holding other positions.`,
       cost_usd: 1,
       minutes: 10,
     },
     {
       tag: 'VERIFY',
-      text: `Reach ${p.name} from its official listing and match contract addresses against its own docs before signing; never sign an approval from a link in a direct message.`,
+      text: `Reach ${p.name} from its official listing and match contract addresses against its docs before signing; never sign an approval from a link in a message.`,
       cost_usd: 0,
       minutes: 8,
     },
     {
       tag: 'FUND',
-      text: `Move the ${money(deposit)} plan deposit to ${chain} from an exchange that supports it, or bridge it with a large, well-used bridge; test with a small amount first if the route is new.`,
+      text: `Move the ${money(deposit)} plan deposit to ${chain} from an exchange that supports it, or bridge it with a large, well-used bridge; test small first if the route is new.`,
       cost_usd: 1 + gas,
       minutes: 12,
     },
@@ -1001,23 +1086,23 @@ export function farmPlan(f: ProtocolFacts, impliedUsd: number, scenario: Scenari
       cost_usd: 0,
       minutes: 10,
     },
-    { tag: 'CORE', text: fill(arch.core), cost_usd: 3 * gas, minutes: 15 },
-    { tag: 'DEEPEN', text: fill(arch.deepen), cost_usd: 2 * gas, minutes: 10 },
+    { tag: 'CORE', text: fill(arch.core), cost_usd: 3 * gas, minutes: coreMin },
+    { tag: 'DEEPEN', text: fill(arch.deepen), cost_usd: 2 * gas, minutes: deepenMin },
     {
       tag: 'CADENCE',
-      text: `Touch the position weekly for ${weeks} weeks — a top-up, a claim or a vote — so the wallet shows steady use of ${p.name}, not one deposit.`,
-      cost_usd: gas * weeks,
-      minutes: 5 * weeks,
+      text: `Check the position weekly for ${weeks} weeks — balance, points and any announcement on ${p.name}’s own pages; a read-only check signs nothing and costs nothing.`,
+      cost_usd: 0,
+      minutes: 2 * weeks,
     },
     {
       tag: 'WATCH',
-      text: `Exit rule, checked weekly: withdraw if ${p.name}’s TVL prints below ${money(p.tvl_usd * 0.83)} (17% under today’s ${money(p.tvl_usd)}), if withdrawals pause, or if the team says a snapshot has been taken.`,
+      text: `Exit rule, checked weekly: withdraw if ${p.name}’s TVL prints below ${money(p.tvl_usd * 0.83)} (17% under today), if withdrawals pause, or if a snapshot is announced.`,
       cost_usd: 0,
-      minutes: 5 * weeks,
+      minutes: 2 * weeks,
     },
     {
       tag: 'RECORD',
-      text: `Keep a ledger from the first transaction: date, hash, asset, amount, and the dollar value of every deposit, top-up, claim and withdrawal; a claim may ask the wallet to prove its history, and a drop is taxable income in many places.`,
+      text: `Keep a ledger from the first transaction: date, hash, asset, amount, dollar value of every deposit, top-up, claim and withdrawal; a claim may ask the wallet to prove its history, and a drop is taxable income in many places.`,
       cost_usd: 0,
       minutes: 10,
     },
@@ -1028,8 +1113,8 @@ export function farmPlan(f: ProtocolFacts, impliedUsd: number, scenario: Scenari
   steps.push({
     tag: 'BUDGET',
     text:
-      `Budget at this scenario: the modelled drop is ${money(verdict.slice_usd)} on a ${money(verdict.deposit_usd)} deposit over ${weeks} weeks; ` +
-      `fees of ${money(verdict.fees_usd)} and ${money(verdict.opportunity_usd)} of T-bill interest forgone leave a net of ${money(verdict.net_usd)} ` +
+      `Budget: the modelled drop is ${money(verdict.slice_usd)} on a ${money(verdict.deposit_usd)} deposit over ${weeks} weeks; ` +
+      `fees ${money(verdict.fees_usd)} and ${money(verdict.opportunity_usd)} of T-bill interest forgone leave net ${money(verdict.net_usd)} ` +
       `for ${hours.toFixed(1)} hours of hands-on work — ${money(verdict.net_per_hour)} an hour. ` +
       (verdict.break_even_usd !== null
         ? `It pays from a ${money(verdict.break_even_usd)} ticket at this wage.`
@@ -1228,15 +1313,15 @@ export interface RadarPayload {
       growth_winsor: [number, number]; k_shrinkage: number; pool: number;
       baseline: { a: number; b: number }; miss: { a: number; b: number };
       bands: { p10: number; p25: number; p75: number; p90: number };
-      coverage: { p50: number; p80: number };
-      terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number }[];
+      coverage: { p50: number; p80: number; era_early: [number, number]; era_late: [number, number] };
+      terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number; sign: number | null }[];
     };
     odds: {
       intercept: number; age: number; family: number; catrate: number; stemcount: number; pool: number; base_rate: number;
       brier: { a: number; b: number }; base_brier: { a: number; b: number };
       cohorts: { label: string; n: number; rate: number }[];
       median_age_years: number;
-      terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number }[];
+      terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number; sign: number | null }[];
     };
     growth: { lo: number; hi: number; median: number };
     scenario: Scenario;
@@ -1270,8 +1355,11 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
       bestFarm = { slug: row.slug, name: row.name, net_per_hour: row.net_per_hour };
     }
   }
-  const pubTerms = (trials: TermTrial[]): RadarPayload['model']['value']['terms'] =>
-    trials.map((t) => ({ name: t.term, detail: t.detail, kept: t.kept, control: t.control, test_a: t.testA, test_b: t.testB }));
+  const pubTerms = (trials: TermTrial[], signs: Record<string, number>): RadarPayload['model']['value']['terms'] =>
+    trials.map((t) => ({
+      name: t.term, detail: t.detail, kept: t.kept, control: t.control, test_a: t.testA, test_b: t.testB,
+      sign: t.kept ? (signs[t.term] ?? null) : null,
+    }));
   const colAt = (model: { beta: number[]; betaSe?: number[]; betaSignHold?: number[]; columns: string[] }, name: string) => {
     const i = model.columns.indexOf(name);
     return i < 0
@@ -1313,8 +1401,12 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
         baseline: { a: value.baseline.testA, b: value.baseline.testB },
         miss: { a: value.miss.testA, b: value.miss.testB },
         bands: { p10: value.bandQuantiles.p10, p25: value.bandQuantiles.p25, p75: value.bandQuantiles.p75, p90: value.bandQuantiles.p90 },
-        coverage: { p50: value.coverage.inside2575, p80: value.coverage.inside1090 },
-        terms: pubTerms(value.trials),
+        coverage: {
+          p50: value.coverage.inside2575, p80: value.coverage.inside1090,
+          era_early: [value.coverageEra.early.inside2575, value.coverageEra.early.inside1090],
+          era_late: [value.coverageEra.late.inside2575, value.coverageEra.late.inside1090],
+        },
+        terms: pubTerms(value.trials, value.termSignHold),
       },
       odds: {
         intercept: odds.beta[0]!, age: colAt(odds, 'age').coef, family: colAt(odds, 'family').coef,
@@ -1323,7 +1415,7 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
         brier: { a: odds.brier.testA, b: odds.brier.testB }, base_brier: { a: odds.baseline.testA, b: odds.baseline.testB },
         cohorts: odds.cohorts.map((c) => ({ label: c.band, n: c.n, rate: c.share })),
         median_age_years: odds.medianAgeYears,
-        terms: pubTerms(odds.trials),
+        terms: pubTerms(odds.trials, odds.termSignHold),
       },
       growth: { lo: growth.lo, hi: growth.hi, median: growth.median },
       scenario: DEFAULT_SCENARIO,

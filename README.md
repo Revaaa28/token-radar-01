@@ -21,7 +21,7 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <path-to-snapshot.js
 - `main.ts` — the program: reads the snapshot, builds and self-checks the board, writes `board.json` and `data.js`, copies `dashboard/` and `screenshots/` to the output, and writes `dossier.json` last via the vendored library.
 - `lib/model.ts` — snapshot parsing, the peer-priced model, the farm-plan playbooks, the board self-check and the `data.js` writer.
 - `vendor/makefun-board.ts` — make.fun's dossier library, vendored byte-for-byte.
-- `dashboard/` — LaunchScope, a static dark radar page (no network) with search, category/chain/TVL filters, a watchlist toggle, four sort orders, a launch board with a value range under every price, an already-trading view, per-protocol detail with the valuation breakdown, the named peers behind the multiple and the farm plan, and `#detail=<slug>` / `#cat=<Category>` deep links. Its `model.js` recomputes each row's implied value and range in the page from the factors `data.js` carries, so the figures on screen are the figures the code produces.
+- `dashboard/` — LaunchScope, a static dark radar page (no network) with search, category/chain/TVL filters, a watchlist toggle, four sort orders, a launch board with a value range under every price, an already-trading view, per-protocol detail with the valuation breakdown, the named peers behind the multiple and the farm plan, and `#detail=<slug>` / `#cat=<Category>` deep links. Its `a-model.js` recomputes each row's implied value and range in the page from the factors `data.js` carries, so the figures on screen are the figures the code produces.
 - `screenshots/` — the board and a filtered view at 1440x1024, and a detail view at 1440x1440, tall enough to hold the whole farm plan.
 
 ---
