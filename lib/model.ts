@@ -40,10 +40,9 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launchfit-4';
+export const MODEL_VERSION = 'launchfit-5';
 
-/** The keep rule, stated once and applied to every candidate term of both models
- *  (one flagged probe excepted in the value model — see VALUE_PROBE_TERMS). */
+/** The keep rule, stated once and applied to every candidate term of both models. */
 export const KEEP_RULE = 0.01;
 /** Bootstrap refits behind every printed standard error and rank range. */
 export const BOOTSTRAP_REFITS = 200;
@@ -302,22 +301,25 @@ export interface ValueModel {
   looPredictions: Record<string, number>;
 }
 
-const VALUE_TERM_ORDER = ['size', 'family', 'category', 'growth', 'age', 'chains', 'relmom', 'size2', 'placebo'];
+const VALUE_TERM_ORDER = ['size', 'family', 'category', 'growth', 'age', 'chains', 'relmom', 'placebo'];
 const CATEGORY_K_GRID = [4, 8, 10, 12, 16, 24, 32, 64, 128, 256];
-/** launchfit-4 probe: terms force-kept despite failing the keep bar, so the server
- *  grade — not the bar — decides them. size2 posted the best walk-forward miss of
- *  every dropped value variant in the launchfit-2 lab (×2.81 vs the kept fit's
- *  ×3.01) while failing leave-one-out (×3.29 vs ×2.82); it rides as a flagged probe. */
-const VALUE_PROBE_TERMS = new Set(['size2']);
+/** launchfit-5 (the v7 change, exactly one): the category offsets are fit by
+ *  backfitting — OLS, offsets, refit OLS on the offset-adjusted y, offsets again —
+ *  for VALUE_BACKFIT_ROUNDS rounds at a pinned shrinkage VALUE_CATEGORY_K = 24,
+ *  replacing the grid-picked 1-pass fit of launchfit-3 (K = 10, miss ×2.82 / ×3.01).
+ *  In the launchfit-2 lab this variant scored ×2.85 / ×2.94 — the only dropped
+ *  variant that passed BOTH held-out tests; it was passed over then for the
+ *  simpler 1-pass change. The server grade, not the lab, arbitrates it now. */
+const VALUE_CATEGORY_K = 24;
+const VALUE_BACKFIT_ROUNDS = 2;
 const VALUE_TERM_DETAIL: Record<string, string> = {
   size: 'ln TVL size curve',
   family: 'name family already records a token',
-  category: 'category offsets, shrunk toward the curve',
+  category: 'category offsets, backfit against the size curve (2 rounds), shrunk K = 24',
   growth: 'seven-day TVL growth, winsorised',
   age: 'years listed',
   chains: 'ln chain count',
   relmom: 'growth minus the pool median growth',
-  size2: 'ln TVL squared (size-curve curvature) — probe, kept despite failing the keep bar',
   placebo: 'control: another row’s growth — must not help',
 };
 
@@ -334,7 +336,6 @@ function valueDesign(pool: ProtocolFacts[], growth: GrowthScale): { design: Valu
     column(term: string, f: ProtocolFacts): number {
       switch (term) {
         case 'size': return Math.log(f.protocol.tvl_usd / 1e8);
-        case 'size2': { const s = Math.log(f.protocol.tvl_usd / 1e8); return s * s; }
         case 'family': return f.kin ? 1 : 0;
         case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
         case 'age': return f.ageYears ?? 0;
@@ -358,20 +359,35 @@ function fitValue(rows: ProtocolFacts[], terms: string[], design: ValueDesign, c
   const cols = terms.filter((t) => t !== 'category');
   const X = rows.map((f) => [1, ...cols.map((t) => design.column(t, f))]);
   const y = rows.map((f) => Math.log(f.protocol.mcap_usd!));
-  const beta = ols(X, y);
+  let beta = ols(X, y);
   const offsets = new Map<string, number>();
   if (terms.includes('category')) {
-    const resid = rows.map((f, i) => y[i]! - X[i]!.reduce((s, x, j) => s + x * beta[j]!, 0));
-    const sum = new Map<string, number>();
-    const n = new Map<string, number>();
-    rows.forEach((f, i) => {
-      const c = f.protocol.category ?? '';
-      sum.set(c, (sum.get(c) ?? 0) + resid[i]!);
-      n.set(c, (n.get(c) ?? 0) + 1);
-    });
-    for (const [c, s] of sum) {
-      const count = n.get(c)!;
-      offsets.set(c, clamp((s / count) * (count / (count + categoryK)), -Math.log(4), Math.log(4)));
+    // Backfitting (launchfit-5): each round re-reads the residuals net of the
+    // standing offsets, steps each category offset by its shrunk residual mean,
+    // then — except after the last round — refits beta on the offset-adjusted y.
+    // One round reproduces the old 1-pass fit exactly.
+    for (let round = 0; round < VALUE_BACKFIT_ROUNDS; round++) {
+      const resid = rows.map(
+        (f, i) => y[i]! - X[i]!.reduce((s, x, j) => s + x * beta[j]!, 0) - (offsets.get(f.protocol.category ?? '') ?? 0),
+      );
+      const sum = new Map<string, number>();
+      const n = new Map<string, number>();
+      rows.forEach((f, i) => {
+        const c = f.protocol.category ?? '';
+        sum.set(c, (sum.get(c) ?? 0) + resid[i]!);
+        n.set(c, (n.get(c) ?? 0) + 1);
+      });
+      for (const [c, s] of sum) {
+        const count = n.get(c)!;
+        offsets.set(
+          c,
+          clamp((offsets.get(c) ?? 0) + (s / count) * (count / (count + categoryK)), -Math.log(4), Math.log(4)),
+        );
+      }
+      if (round < VALUE_BACKFIT_ROUNDS - 1) {
+        const yAdj = rows.map((f, i) => y[i]! - (offsets.get(f.protocol.category ?? '') ?? 0));
+        beta = ols(X, yAdj);
+      }
     }
   }
   const flatMultiple = median(rows.map((r) => r.protocol.mcap_usd! / r.protocol.tvl_usd));
@@ -418,16 +434,12 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
     let trial = evaluate([...kept, term], keptK);
     let trialK = keptK;
     if (term === 'category') {
-      for (const k of CATEGORY_K_GRID) {
-        const e = evaluate([...kept, term], k);
-        if ((e.testA + e.testB) / 2 < (trial.testA + trial.testB) / 2) {
-          trial = e;
-          trialK = k;
-        }
-      }
+      // launchfit-5: the category shrinkage is the pinned backfit K, not a grid pick.
+      trial = evaluate([...kept, term], VALUE_CATEGORY_K);
+      trialK = VALUE_CATEGORY_K;
     }
     const gain = (standing.testA + standing.testB - trial.testA - trial.testB) / (standing.testA + standing.testB);
-    const isKept = gain >= KEEP_RULE || VALUE_PROBE_TERMS.has(term);
+    const isKept = gain >= KEEP_RULE;
     trials.push({ term, detail: VALUE_TERM_DETAIL[term]!, testA: trial.testA, testB: trial.testB, kept: isKept, control: term === 'placebo' });
     if (isKept) {
       kept = [...kept, term];
@@ -534,7 +546,6 @@ export function launchValueParts(model: ValueModel, growth: GrowthScale, f: Prot
   const colValue = (term: string): number => {
     switch (term) {
       case 'size': return Math.log(f.protocol.tvl_usd / 1e8);
-      case 'size2': { const s = Math.log(f.protocol.tvl_usd / 1e8); return s * s; }
       case 'family': return f.kin ? 1 : 0;
       case 'growth': return growth.winsor(f.protocol.change_7d) / 10;
       case 'age': return f.ageYears ?? 0;
