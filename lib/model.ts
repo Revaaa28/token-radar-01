@@ -6,6 +6,11 @@
 // The fifth generation keeps the fourth's fit untouched and adds a third printed test — the
 // share of 200 bootstrap refits in which each kept term's sign holds — plus range honesty
 // split by era, and reprices the plans' weekly read-only checks at what they cost: nothing.
+// The sixth generation replaces the value fit's least squares with a ridge fit: the
+// non-intercept columns are standardised, the intercept stays free, and the penalty is
+// chosen from a small grid by the same two held-out tests under a leave-one-out guard
+// (selectRidgeLambda below). The bootstrap wraps the ridge fit, so every printed band,
+// coverage figure and rank range is the shipped model's own.
 //
 //   impliedValue(p) = launchValue(p) x launchOdds(p)
 //   launchValue: a log-log curve ln(cap) = a + b ln(TVL) fitted on the snapshot's own priced
@@ -40,7 +45,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'launchfit-3';
+export const MODEL_VERSION = 'launchfit-4';
 
 /** The keep rule, stated once and applied to every candidate term of both models. */
 export const KEEP_RULE = 0.01;
@@ -284,6 +289,9 @@ export interface ValueModel {
   columns: string[];
   categoryK: number;
   categoryOffsets: Record<string, number>;
+  /** The ridge penalty selectRidgeLambda chose, and its grid trials on the reference model. */
+  ridgeLambda: number;
+  ridgeTrials: { lambda: number; testA: number; testB: number }[];
   /** The pool median of winsorised growth: the centre of the relative-momentum candidate. */
   relmomCentre: number;
   baseline: { testA: number; testB: number };
@@ -349,11 +357,66 @@ interface ValueFit {
   predict(f: ProtocolFacts): number;
 }
 
-function fitValue(rows: ProtocolFacts[], terms: string[], design: ValueDesign, categoryK: number): ValueFit {
+/**
+ * Ridge fit of y on X: the non-intercept columns are standardised on the training rows
+ * (mean 0, unit variance), the intercept stays free, and lambda penalises the standardised
+ * coefficients. The returned beta is in raw column units, so predictions and the printed
+ * build-up read exactly as the least-squares fit's did.
+ */
+export function ridgeBeta(X: number[][], y: number[], lambda: number): number[] {
+  const k = X[0]!.length;
+  const n = X.length;
+  if (k === 1) return [y.reduce((s, v) => s + v, 0) / n];
+  const mu: number[] = [];
+  const sd: number[] = [];
+  for (let j = 1; j < k; j++) {
+    const m = X.reduce((s, r) => s + r[j]!, 0) / n;
+    mu.push(m);
+    sd.push(Math.sqrt(X.reduce((s, r) => s + (r[j]! - m) ** 2, 0) / n) || 1);
+  }
+  const ybar = y.reduce((s, v) => s + v, 0) / n;
+  const p = k - 1;
+  const A = Array.from({ length: p }, () => new Array<number>(p).fill(0));
+  const b = new Array<number>(p).fill(0);
+  for (let i = 0; i < n; i++) {
+    const z = X[i]!.slice(1).map((v, j) => (v - mu[j]!) / sd[j]!);
+    for (let a = 0; a < p; a++) {
+      b[a]! += z[a]! * (y[i]! - ybar);
+      for (let c = 0; c < p; c++) A[a]![c]! += z[a]! * z[c]!;
+    }
+  }
+  for (let a = 0; a < p; a++) A[a]![a]! += lambda;
+  const bs = solve(A, b);
+  return [ybar - bs.reduce((s, v, j) => s + (v * mu[j]!) / sd[j]!, 0), ...bs.map((v, j) => v / sd[j]!)];
+}
+
+/** The ridge penalty grid the value fit chooses among, and the leave-one-out guard. */
+const RIDGE_LAMBDA_GRID = [3, 10, 30];
+const RIDGE_LOO_GUARD = 3.1;
+/** The reference configuration the penalty is chosen on: size curve + category offsets. */
+const RIDGE_REFERENCE_K = 10;
+
+/**
+ * selectRidgeLambda(): choose the value fit's ridge penalty on the reference model (the
+ * size curve plus category offsets at K = 10), before the term trials run, by the same two
+ * held-out tests every term faces: each grid value must hold leave-one-out at or under the
+ * guard, and the lowest combined miss wins. The trials are published with the model.
+ */
+export function selectRidgeLambda(
+  evaluateLambda: (lambda: number) => { testA: number; testB: number },
+): { lambda: number; trials: { lambda: number; testA: number; testB: number }[] } {
+  const trials = RIDGE_LAMBDA_GRID.map((lambda) => ({ lambda, ...evaluateLambda(lambda) }));
+  const eligible = trials.filter((t) => t.testA <= RIDGE_LOO_GUARD);
+  const ranked = eligible.length > 0 ? eligible : trials;
+  const best = ranked.reduce((a, b) => (a.testA + a.testB <= b.testA + b.testB ? a : b));
+  return { lambda: best.lambda, trials };
+}
+
+function fitValue(rows: ProtocolFacts[], terms: string[], design: ValueDesign, categoryK: number, lambda: number): ValueFit {
   const cols = terms.filter((t) => t !== 'category');
   const X = rows.map((f) => [1, ...cols.map((t) => design.column(t, f))]);
   const y = rows.map((f) => Math.log(f.protocol.mcap_usd!));
-  const beta = ols(X, y);
+  const beta = ridgeBeta(X, y, lambda);
   const offsets = new Map<string, number>();
   if (terms.includes('category')) {
     const resid = rows.map((f, i) => y[i]! - X[i]!.reduce((s, x, j) => s + x * beta[j]!, 0));
@@ -390,17 +453,22 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
   const byDate = [...pool].sort((a, b) => (a.protocol.listed_at! < b.protocol.listed_at! ? -1 : 1));
   const half = byDate.length >> 1;
 
-  const evaluate = (terms: string[], categoryK: number): { testA: number; testB: number } => {
+  const evaluateWith = (terms: string[], categoryK: number, lambda: number): { testA: number; testB: number } => {
     const looResid: number[] = [];
     for (let i = 0; i < pool.length; i++) {
       const train = pool.filter((_, j) => j !== i);
-      const pred = fitValue(train, terms, design, categoryK).predict(pool[i]!);
+      const pred = fitValue(train, terms, design, categoryK, lambda).predict(pool[i]!);
       looResid.push(Math.log(pool[i]!.protocol.mcap_usd!) - Math.log(pred));
     }
-    const wfFit = fitValue(byDate.slice(0, half), terms, design, categoryK);
+    const wfFit = fitValue(byDate.slice(0, half), terms, design, categoryK, lambda);
     const wfResid = byDate.slice(half).map((f) => Math.log(f.protocol.mcap_usd!) - Math.log(wfFit.predict(f)));
     return { testA: typicalMiss(looResid), testB: typicalMiss(wfResid) };
   };
+
+  const ridge = selectRidgeLambda((lambda) => evaluateWith(['size', 'category'], RIDGE_REFERENCE_K, lambda));
+  const ridgeLambda = ridge.lambda;
+  const evaluate = (terms: string[], categoryK: number): { testA: number; testB: number } =>
+    evaluateWith(terms, categoryK, ridgeLambda);
 
   const baseline = evaluate([], CATEGORY_K_GRID[0]!);
   const trials: TermTrial[] = [
@@ -431,11 +499,11 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
     }
   }
 
-  const finalFit = fitValue(pool, kept, design, keptK);
+  const finalFit = fitValue(pool, kept, design, keptK, ridgeLambda);
   const looPredictions: Record<string, number> = {};
   const looResid: number[] = [];
   pool.forEach((f, i) => {
-    const pred = fitValue(pool.filter((_, j) => j !== i), kept, design, keptK).predict(f);
+    const pred = fitValue(pool.filter((_, j) => j !== i), kept, design, keptK, ridgeLambda).predict(f);
     looPredictions[f.protocol.slug] = pred;
     looResid.push(Math.log(f.protocol.mcap_usd!) - Math.log(pred));
   });
@@ -456,7 +524,7 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
   const catSign = { agree: 0, total: 0 };
   for (let b = 0; b < BOOTSTRAP_REFITS; b++) {
     const sample = Array.from({ length: pool.length }, () => pool[Math.floor(rand() * pool.length)]!);
-    const fit = fitValue(sample, kept, design, keptK);
+    const fit = fitValue(sample, kept, design, keptK, ridgeLambda);
     fit.beta.forEach((v, j) => samples[j]!.push(v));
     for (const [c, v] of finalFit.offsets) {
       const rv = fit.offsets.get(c);
@@ -487,7 +555,7 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
   };
   const earlySlugs = new Set(byDate.slice(0, half).map((f) => f.protocol.slug));
   const lateSlugs = new Set(byDate.slice(half).map((f) => f.protocol.slug));
-  const wfFitFinal = fitValue(byDate.slice(0, half), kept, design, keptK);
+  const wfFitFinal = fitValue(byDate.slice(0, half), kept, design, keptK, ridgeLambda);
   const late = byDate.slice(half);
   const wfInside = (lo: number, hi: number): number =>
     late.filter((f) => {
@@ -514,6 +582,8 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
     columns,
     categoryK: keptK,
     categoryOffsets: offsetsRecord,
+    ridgeLambda,
+    ridgeTrials: ridge.trials,
     relmomCentre: centre,
     baseline,
     miss: standing,
@@ -1264,7 +1334,7 @@ export function buildBoard(
   const rankLists = new Map<string, number[]>(priced.map((r) => [r.f.protocol.slug, []]));
   for (let b = 0; b < BOOTSTRAP_REFITS; b++) {
     const sample = Array.from({ length: pool.length }, () => pool[Math.floor(rand() * pool.length)]!);
-    const fit = fitValue(sample, value.terms, design, value.categoryK);
+    const fit = fitValue(sample, value.terms, design, value.categoryK, value.ridgeLambda);
     const boot = priced.map((r) => ({ slug: r.f.protocol.slug, v: fit.predict(r.f) * r.odds, tvl: r.f.protocol.tvl_usd }));
     boot.sort((a, c) => c.v - a.v || c.tvl - a.tvl || (a.slug < c.slug ? -1 : 1));
     boot.forEach((r, i) => rankLists.get(r.slug)!.push(i + 1));
@@ -1334,6 +1404,7 @@ export interface RadarPayload {
     value: {
       a: number; b: number; b_se: number; growth: number; growth_se: number; growth_sign: number;
       growth_winsor: [number, number]; k_shrinkage: number; pool: number;
+      ridge_lambda: number; ridge_trials: { lambda: number; a: number; b: number }[];
       baseline: { a: number; b: number }; miss: { a: number; b: number };
       bands: { p10: number; p25: number; p75: number; p90: number };
       coverage: { p50: number; p80: number; w3: number; wf: { w3: number; p50: number; p80: number }; era_early: [number, number]; era_late: [number, number] };
@@ -1421,6 +1492,8 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
         a: value.beta[0]!, b: sizeCol.coef, b_se: sizeCol.se, growth: growthCol.coef,
         growth_se: growthCol.se, growth_sign: growthCol.sign,
         growth_winsor: [growth.lo, growth.hi], k_shrinkage: value.categoryK, pool: value.poolSize,
+        ridge_lambda: value.ridgeLambda,
+        ridge_trials: value.ridgeTrials.map((t) => ({ lambda: t.lambda, a: t.testA, b: t.testB })),
         baseline: { a: value.baseline.testA, b: value.baseline.testB },
         miss: { a: value.miss.testA, b: value.miss.testB },
         bands: { p10: value.bandQuantiles.p10, p25: value.bandQuantiles.p25, p75: value.bandQuantiles.p75, p90: value.bandQuantiles.p90 },
