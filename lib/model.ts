@@ -290,6 +290,9 @@ export interface ValueModel {
   miss: { testA: number; testB: number };
   bandQuantiles: { p10: number; p25: number; p75: number; p90: number };
   coverage: { inside2575: number; inside1090: number };
+  /** Range honesty on both held-out tests: share of actual caps inside ×3 of the blind
+   * guess and inside the stated P25–P75 / P10–P90 bands (bands from the LOO residuals). */
+  honesty: { loo: { within3: number; in2575: number; in1090: number }; wf: { within3: number; in2575: number; in1090: number } };
   /** The same measured coverage inside each walk-forward half of the dated record. */
   coverageEra: { early: { inside2575: number; inside1090: number }; late: { inside2575: number; inside1090: number } };
   betaSe: number[];
@@ -484,6 +487,25 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
   };
   const earlySlugs = new Set(byDate.slice(0, half).map((f) => f.protocol.slug));
   const lateSlugs = new Set(byDate.slice(half).map((f) => f.protocol.slug));
+  const wfFitFinal = fitValue(byDate.slice(0, half), kept, design, keptK);
+  const late = byDate.slice(half);
+  const wfInside = (lo: number, hi: number): number =>
+    late.filter((f) => {
+      const v = wfFitFinal.predict(f);
+      return f.protocol.mcap_usd! >= v * Math.exp(lo) && f.protocol.mcap_usd! <= v * Math.exp(hi);
+    }).length / late.length;
+  const honesty = {
+    loo: {
+      within3: pool.filter((f) => Math.abs(Math.log(f.protocol.mcap_usd! / looPredictions[f.protocol.slug]!)) <= Math.log(3)).length / pool.length,
+      in2575: inside(bandQuantiles.p25, bandQuantiles.p75),
+      in1090: inside(bandQuantiles.p10, bandQuantiles.p90),
+    },
+    wf: {
+      within3: late.filter((f) => Math.abs(Math.log(f.protocol.mcap_usd! / wfFitFinal.predict(f))) <= Math.log(3)).length / late.length,
+      in2575: wfInside(bandQuantiles.p25, bandQuantiles.p75),
+      in1090: wfInside(bandQuantiles.p10, bandQuantiles.p90),
+    },
+  };
 
   return {
     terms: kept,
@@ -497,6 +519,7 @@ export function fitValueModel(facts: ProtocolFacts[], growth: GrowthScale): Valu
     miss: standing,
     bandQuantiles,
     coverage: { inside2575: inside(bandQuantiles.p25, bandQuantiles.p75), inside1090: inside(bandQuantiles.p10, bandQuantiles.p90) },
+    honesty,
     coverageEra: {
       early: { inside2575: eraInside(earlySlugs, bandQuantiles.p25, bandQuantiles.p75), inside1090: eraInside(earlySlugs, bandQuantiles.p10, bandQuantiles.p90) },
       late: { inside2575: eraInside(lateSlugs, bandQuantiles.p25, bandQuantiles.p75), inside1090: eraInside(lateSlugs, bandQuantiles.p10, bandQuantiles.p90) },
@@ -1313,7 +1336,7 @@ export interface RadarPayload {
       growth_winsor: [number, number]; k_shrinkage: number; pool: number;
       baseline: { a: number; b: number }; miss: { a: number; b: number };
       bands: { p10: number; p25: number; p75: number; p90: number };
-      coverage: { p50: number; p80: number; era_early: [number, number]; era_late: [number, number] };
+      coverage: { p50: number; p80: number; w3: number; wf: { w3: number; p50: number; p80: number }; era_early: [number, number]; era_late: [number, number] };
       terms: { name: string; detail: string; kept: boolean; control: boolean; test_a: number; test_b: number; sign: number | null }[];
     };
     odds: {
@@ -1403,6 +1426,8 @@ export function buildRadar(snapshot: Snapshot, namesInCode: number): Radar {
         bands: { p10: value.bandQuantiles.p10, p25: value.bandQuantiles.p25, p75: value.bandQuantiles.p75, p90: value.bandQuantiles.p90 },
         coverage: {
           p50: value.coverage.inside2575, p80: value.coverage.inside1090,
+          w3: value.honesty.loo.within3,
+          wf: { w3: value.honesty.wf.within3, p50: value.honesty.wf.in2575, p80: value.honesty.wf.in1090 },
           era_early: [value.coverageEra.early.inside2575, value.coverageEra.early.inside1090],
           era_late: [value.coverageEra.late.inside2575, value.coverageEra.late.inside1090],
         },
